@@ -16,6 +16,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:build": "E2E_SERVER=build playwright test",
+    "smoke": "playwright test --config smoke/playwright.config.ts",
+    "smoke:cleanup": "tsx --conditions=react-server --env-file-if-exists=.env scripts/smoke-cleanup.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx --env-file-if-exists=.env scripts/seed-from-static-data.ts",
