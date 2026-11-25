@@ -38,7 +38,8 @@ Scripts that import app code run with `tsx --conditions=react-server` so `server
 npm test                    # Vitest: unit (node) + components (jsdom), no services needed
 npm run test:integration    # Vitest: real Postgres + Redis, one file at a time
 npm run test:all
-npm run test:e2e            # Playwright, desktop + mobile projects
+npm run test:e2e            # Playwright, desktop + mobile projects, against next dev
+npm run test:e2e:build      # same, against next build + next start (what CI and the server run)
 
 npx vitest run tests/unit/pricing.test.ts            # single file
 npx vitest run --project unit -t "some test name"    # single test by name
@@ -47,7 +48,7 @@ npx playwright test e2e/ordering.spec.ts --project desktop
 
 - Integration and e2e tests use the `powermeals_test` database and Redis DB 15, derived from `.env` by `tests/setup/test-env.ts` (override with `TEST_DATABASE_URL` / `TEST_REDIS_URL`). It refuses non-`_test` databases and Redis DB 0 because tests truncate tables and flush Redis. Create the database once: `sudo -u postgres createdb -O powermeals powermeals_test`. Migrations and seed run automatically in global setup.
 - Every external service (SES, SQS, WhatsApp, Openpay, Turnstile) is off in tests unless a test turns it on.
-- Playwright starts its own `next dev` on port 3100 with `NEXT_DIST_DIR=.next-e2e`, seeding one customer and one Otay staff user (`e2e/support.ts`).
+- Playwright starts its own `next dev` (or, with `E2E_SERVER=build`, `next build` + `next start`) on port 3100 with `NEXT_DIST_DIR=.next-e2e`, seeding one customer and one Otay staff user (`e2e/support.ts`). Sentry, heartbeats and every outside service are blanked for that server. `e2e/page-health.spec.ts` fails on CSP violations and uncaught errors and only runs against the build, since `next dev` needs `eval`.
 - `server-only` is stubbed for Vitest (`tests/stubs/server-only.ts`); test data helpers are in `tests/helpers/`.
 
 ## Layout

@@ -5,10 +5,12 @@ applyTestEnv();
 
 const PORT = 3100;
 const baseURL = `http://localhost:${PORT}`;
+// E2E_SERVER=build runs `next build` + `next start`, the way the server runs the app; the default is `next dev`.
+const production = process.env.E2E_SERVER === "build";
 
 /**
  * Its own Next server on port 3100, built into .next-e2e, against powermeals_test and Redis database 15.
- * Every outside service is off, so nothing is emailed, messaged, printed, or charged.
+ * Every outside service is off, so nothing is emailed, messaged, printed, charged, or reported to Sentry.
  */
 export default defineConfig({
   testDir: "e2e",
@@ -25,9 +27,9 @@ export default defineConfig({
     { name: "mobile", use: { ...devices["Pixel 7"] } },
   ],
   webServer: {
-    command: `npx next dev --port ${PORT}`,
+    command: production ? `npx next build && npx next start --port ${PORT}` : `npx next dev --port ${PORT}`,
     url: `${baseURL}/api/health`,
-    timeout: 180_000,
+    timeout: production ? 420_000 : 180_000,
     reuseExistingServer: false,
     env: {
       NEXT_DIST_DIR: ".next-e2e",
@@ -44,6 +46,13 @@ export default defineConfig({
       OPENPAY_PRIVATE_KEY: "",
       NEXT_PUBLIC_TURNSTILE_SITE_KEY: "",
       TURNSTILE_SECRET_KEY: "",
+      CONTACT_EMAIL_TO: "",
+      NEXT_PUBLIC_SENTRY_DSN: "",
+      SENTRY_AUTH_TOKEN: "",
+      HEARTBEAT_NOTIFY_URL: "",
+      HEARTBEAT_DISPATCH_URL: "",
+      HEARTBEAT_WATCHDOG_URL: "",
+      HEARTBEAT_BACKUP_URL: "",
     },
   },
 });
