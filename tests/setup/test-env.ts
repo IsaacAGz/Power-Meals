@@ -39,5 +39,10 @@ export function applyTestEnv() {
     WHATSAPP_TEMPLATE_NAME: "",
     OPENPAY_MERCHANT_ID: "",
     OPENPAY_PRIVATE_KEY: "",
+    NEXT_PUBLIC_SENTRY_DSN: "",
+    HEARTBEAT_NOTIFY_URL: "",
+    HEARTBEAT_DISPATCH_URL: "",
+    HEARTBEAT_WATCHDOG_URL: "",
+    HEARTBEAT_BACKUP_URL: "",
   });
 }

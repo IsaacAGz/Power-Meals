@@ -68,7 +68,8 @@ jobs:
       - run: npm ci
       - run: npm run test:integration
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      # Against `next build` + `next start`, the way the server runs it (CSP, production React, Secure cookie).
+      - run: npm run test:e2e:build
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

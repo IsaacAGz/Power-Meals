@@ -24,7 +24,7 @@ Do this once, before section 1. It creates the instance, its fixed address and D
   | Name | Points at | Used for |
   |---|---|---|
   | `origin.powermealstj.com` | The Elastic IP (A record; in Cloudflare, **DNS only**, not proxied) | CloudFront's origin. Browsers never use it. |
-  | `staging.powermealstj.com` | The CloudFront distribution (CNAME) | The smoke test before the cutover. Turnstile allows it as a subdomain of `powermealstj.com`. |
+  | `staging.powermealstj.com` | The CloudFront distribution (CNAME, **DNS only**) | The smoke test before the cutover. Turnstile allows it as a subdomain of `powermealstj.com`. CloudFront forwards the viewer's `Host` and checks the origin certificate against it, so this name is also on the Nginx certificate and in its `server_name`. |
   | `powermealstj.com`, `www` | CloudFront, from the [cutover](../PLAN.md#production-cutover) on (nothing is served there before it) | The live site |
 
 ### Launch the instance
@@ -34,7 +34,7 @@ EC2 console → **Launch instance**:
 | Setting | Value | Why |
 |---|---|---|
 | Name | `power-meals` | |
-| AMI | Ubuntu Server 24.04 LTS (64-bit) | The commands in this guide are for Ubuntu. |
+| AMI | Ubuntu Server 24.04 or 26.04 LTS (64-bit) | The commands in this guide are for Ubuntu. On 26.04, install PostgreSQL 18 from Ubuntu itself (see below). |
 | Type | `t4g.medium` (ARM, 4 GB) or `t3.medium` (x86, 4 GB) | Postgres, Redis and Node share the box, and every deploy runs `next build` on it. With 2 GB (`.small`), add the swap file below. |
 | Key pair | None (use Session Manager), or one kept offline | No SSH port is opened in section 5. |
 | Network | Default VPC, a public subnet, auto-assign public IP off (the Elastic IP replaces it) | |
@@ -76,7 +76,7 @@ sudo apt-get install -y nodejs
 which node && node --version    # /usr/bin/node, v22.9 or newer
 ```
 
-**PostgreSQL 18** from the PostgreSQL project's repository, the version CI tests against. Its `pg_dump` is the one the nightly backup uses. Configure it in [section 3](#3-postgresql-localhost-only); the files are under `/etc/postgresql/18/main/`.
+**PostgreSQL 18**, the version CI tests against. Its `pg_dump` is the one the nightly backup uses. Configure it in [section 3](#3-postgresql-localhost-only); the files are under `/etc/postgresql/18/main/`. Ubuntu 26.04 ships it, so there `sudo apt-get install -y postgresql-18` is enough. On 24.04, add the PostgreSQL project's repository first:
 
 ```bash
 sudo apt-get install -y postgresql-common
@@ -84,7 +84,7 @@ sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 sudo apt-get install -y postgresql-18
 ```
 
-**Redis** from Ubuntu (7.x; the app needs 6.2 or newer). Configure it in [section 4](#4-redis-localhost-only-password-bounded-memory).
+**Redis** from Ubuntu (7.x on 24.04, 8.x on 26.04; the app needs 6.2 or newer). Configure it in [section 4](#4-redis-localhost-only-password-bounded-memory).
 
 ```bash
 sudo apt-get install -y redis-server
@@ -100,11 +100,11 @@ sudo snap install aws-cli --classic
 
 ### Origin certificate (Nginx)
 
-CloudFront connects to the instance over HTTPS, so Nginx needs a certificate for every name CloudFront may send as the `Host`: `origin.powermealstj.com`, plus `powermealstj.com` and `www` for the behaviors that forward the viewer's `Host` (section 9).
+CloudFront connects to the instance over HTTPS, so Nginx needs a certificate for every name CloudFront may send as the `Host`: `origin.powermealstj.com`, plus `staging`, `powermealstj.com` and `www`, since the behaviors forward the viewer's `Host` (section 9) and CloudFront then checks the certificate against that name.
 
 The certificate uses Let's Encrypt's **DNS challenge**. The usual HTTP challenge cannot work here: `powermealstj.com` points at the old site until the cutover, and port 80 only accepts CloudFront (section 5). The DNS challenge needs neither, and renewals run on their own.
 
-1. In Cloudflare: My Profile → API Tokens → Create token → template **Edit zone DNS**, zone resources: `powermealstj.com` only.
+1. In Cloudflare: My Profile → API Tokens → Create token → policy **Edit zone DNS**, resource: specific zone `powermealstj.com`. No expiration (renewals reuse it every ~60 days), and under client IP address filtering allow only the Elastic IP, so a leaked token is useless elsewhere.
 2. On the server:
 
    ```bash
@@ -113,11 +113,13 @@ The certificate uses Let's Encrypt's **DNS challenge**. The usual HTTP challenge
    sudo snap set certbot trust-plugin-with-root=ok
    sudo snap install certbot-dns-cloudflare
 
+   sudo mkdir -p /etc/letsencrypt
    sudo install -m 600 /dev/null /etc/letsencrypt/cloudflare.ini
    sudo nano /etc/letsencrypt/cloudflare.ini    # one line: dns_cloudflare_api_token = <token>
 
    sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
-     --cert-name powermealstj.com -d powermealstj.com -d www.powermealstj.com -d origin.powermealstj.com \
+     --cert-name powermealstj.com -d powermealstj.com -d www.powermealstj.com \
+     -d origin.powermealstj.com -d staging.powermealstj.com \
      --deploy-hook "systemctl reload nginx"
    sudo certbot renew --dry-run
    ```
@@ -232,8 +234,9 @@ Inbound rules on the instance:
 | Port | Source | Purpose |
 |------|--------|---------|
 | 443 | CloudFront origin-facing prefix list (`com.amazonaws.global.cloudfront.origin-facing`) | HTTPS from CloudFront |
-| 80 | Same prefix list | Redirect to HTTPS. Certificates use the DNS challenge (section 0), so Let's Encrypt never needs this port. |
 | 22 | Admin IP only (or SSM Session Manager, no rule) | SSH |
+
+No rule for port 80: CloudFront reaches the origin over HTTPS only and redirects viewers' HTTP itself, and the certificates use the DNS challenge (section 0). The prefix list also counts as about 55 rules against the default limit of 60 per security group, so a second rule using it is refused unless that quota is raised.
 
 No rules for 5432, 6379, or 3000. Both data stores also bind to localhost, so a misconfigured security group alone does not expose them.
 
@@ -397,19 +400,22 @@ Create the distribution with:
 - **Alternate domain names:** `staging.powermealstj.com` for the smoke test. Add `powermealstj.com` and `www.powermealstj.com` at the cutover.
 - **Custom SSL certificate:** the ACM certificate from [section 0](#cloudfront-certificate-acm).
 - **Viewer protocol policy:** Redirect HTTP to HTTPS.
+- **Plan:** pay-as-you-go, or a flat-rate plan. Flat-rate plans cap the number of behaviors (Pro: ten), so check the five below fit.
+- **Security protections (WAF):** optional, added later if needed.
 
-On every uncached behavior below, use the **AllViewer** origin request policy, so the app sees the viewer's `Host`. The Origin checks on route handlers and Server Actions compare against it, and the kitchen board's status changes fail without it. Then add a CNAME `staging` → the distribution's `*.cloudfront.net` name (DNS only).
+The default behavior passes everything through uncached, with the **AllViewer** origin request policy so the app sees the viewer's `Host`, cookies and query strings. The Origin checks on route handlers and Server Actions compare against that `Host`, and the kitchen board's status changes fail without it. Only the static files get cached behaviors. This way a new session-bound page can never be cached by mistake, and the public pages, which the app serves `private, no-store` anyway, lose nothing.
 
-| Path pattern | Cache policy | Notes |
-|--------------|--------------|-------|
-| `/_next/static/*` | CachingOptimized | Hashed filenames, immutable |
-| `/images/*`, `/maplibre/*`, `/brand/*` | CachingOptimized | Public assets |
-| `/api/*` | CachingDisabled | Forward all headers, cookies, query strings |
-| `/kitchen/*`, `/cuenta*`, `/historial*`, `/ingresar*`, `/registro*`, `/pedido*` | CachingDisabled | Session-bound pages; `/pedido*` also covers the Openpay return pages, which must forward the `order_ref` and `id` query strings |
-| `/monitoring*` | CachingDisabled | Sentry tunnel: browser errors are POSTed here, so allow all HTTP methods |
-| Default (`*`) | UseOriginCacheControlHeaders | Static marketing pages send `public` headers; dynamic ones send `private, no-store` |
+| Path pattern | Allowed methods | Cache policy | Origin request policy |
+|--------------|-----------------|--------------|-----------------------|
+| `/_next/static/*` | GET, HEAD | CachingOptimized | none (hashed filenames, immutable) |
+| `/images/*` | GET, HEAD | CachingOptimized | none |
+| `/maplibre/*` | GET, HEAD | CachingOptimized | none |
+| `/brand/*` | GET, HEAD | CachingOptimized | none |
+| Default (`*`) | GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE | CachingDisabled | AllViewer |
 
-Forward the session cookie only on the uncached behaviors so cached responses never vary by user.
+Every behavior: viewer protocol policy Redirect HTTP to HTTPS, compression on. Use the managed policies by those exact names (not `AllViewerExceptHostHeader`). Then add a CNAME `staging` → the distribution's `*.cloudfront.net` name (DNS only).
+
+To check: `curl -sI https://staging.powermealstj.com/` shows `200`, the CSP and HSTS headers and `via: … (CloudFront)`; `http://` answers `301` to `https://`; a `/_next/static/…` file shows `x-cache: Hit from cloudfront` on its second request; `/api/health` is refused.
 
 ## 10. Observability
 
