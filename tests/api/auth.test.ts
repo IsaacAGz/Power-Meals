@@ -6,8 +6,12 @@ import { POST as register } from "@/app/api/auth/register/route";
 import { POST as resetPassword } from "@/app/api/auth/reset-password/route";
 import { POST as verifyEmail } from "@/app/api/auth/verify-email/route";
 import { getPricedCart } from "@/lib/cart";
+import { guestOrdersKey } from "@/lib/cart/keys";
 import { getDb, schema } from "@/lib/db";
 import { readCheckoutInput } from "@/lib/orders/checkout-input";
+import { createWhatsAppOrder } from "@/lib/orders/create";
+import { resolveFulfillment } from "@/lib/orders/fulfillment";
+import { rememberGuestOrder } from "@/lib/orders/guest";
 import { rememberWhatsAppOrder } from "@/lib/orders/whatsapp";
 import { getRedis } from "@/lib/redis";
 import { getSession } from "@/lib/session";
@@ -164,6 +168,27 @@ describe("POST /api/auth/login", () => {
     expect(await getPricedCart({ sessionId: sessionCookie()!, userId: user.id })).toEqual([]);
   });
 
+  it("attaches the orders this browser placed as a guest, filling an empty email with the account's", async () => {
+    const user = await createUser({ email: "cliente@example.com" });
+    const visitor = await guest();
+    const noEmail = await guestOrder(visitor.sessionId, "");
+    const typedEmail = await guestOrder(visitor.sessionId, "otro@example.com");
+    const otherBrowser = await guestOrder("browser-b", "");
+
+    await login(post("/api/auth/login", { email: "cliente@example.com", password: PASSWORD }));
+
+    const owned = await getDb().select().from(schema.orders).where(eq(schema.orders.userId, user.id));
+    expect(owned.map((order) => [order.id, order.customerEmail]).sort()).toEqual(
+      [
+        [noEmail.id, "cliente@example.com"],
+        [typedEmail.id, "otro@example.com"],
+      ].sort(),
+    );
+    const [unattached] = await getDb().select().from(schema.orders).where(eq(schema.orders.id, otherBrowser.id));
+    expect(unattached.userId).toBeNull();
+    expect(await getRedis().exists(guestOrdersKey(visitor.sessionId))).toBe(0);
+  });
+
   it("sends kitchen staff to the dashboard and ignores an off-site next", async () => {
     await createUser({ email: "cocina@powermeals.test", staffAt: "otay" });
     const response = await login(post("/api/auth/login", { email: "cocina@powermeals.test", password: PASSWORD, next: "//evil.com" }));
@@ -265,3 +290,21 @@ describe("password reset", () => {
     expect((await resetPassword(post("/api/auth/reset-password", { token, password: "nueva-contraseña-1" }))).status).toBe(200);
   });
 });
+
+/** An order placed as a guest from browser session `sessionId`, as POST /api/orders/whatsapp stores it. */
+async function guestOrder(sessionId: string, email: string) {
+  const owner = await guest();
+  await addToCart(owner, meal(), 1);
+  const input = readCheckoutInput(pickupBody());
+  const target = (await resolveFulfillment(input))!;
+  const order = await createWhatsAppOrder({
+    userId: null,
+    customer: { name: input.nombre, email, phone: input.telefono },
+    fulfillment: target.fulfillment,
+    kitchenFacilityId: target.kitchenFacilityId,
+    notes: null,
+    lines: await getPricedCart(owner),
+  });
+  await rememberGuestOrder(sessionId, order.id);
+  return order;
+}

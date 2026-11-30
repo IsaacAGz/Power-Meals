@@ -173,13 +173,14 @@ export function OrderExperience({
           initialPoint={initial.point}
           openpayEnabled={openpayEnabled}
           signedIn={signedIn}
-          onWhatsApp={({ saved }) => {
-            if (saved) {
-              setCart(emptyCartView());
-              setNotice({ tone: "ok", text: "Guardamos el pedido en tu cuenta como pedido por WhatsApp." });
-            } else {
-              setNotice({ tone: "ok", text: "Inicia sesión para guardar este pedido en tu cuenta." });
-            }
+          onWhatsApp={({ orderNumber }) => {
+            setCart(emptyCartView());
+            setNotice({
+              tone: "ok",
+              text: signedIn
+                ? `Guardamos tu pedido #${orderNumber} en tu cuenta.`
+                : `Guardamos tu pedido #${orderNumber}. Si inicias sesión en este navegador, lo verás en tu cuenta.`,
+            });
           }}
         />
       </div>

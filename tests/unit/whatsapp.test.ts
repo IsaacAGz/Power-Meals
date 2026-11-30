@@ -93,6 +93,11 @@ describe("buildOrderMessage", () => {
     expect(buildOrderMessage(order)).not.toContain("Recoger:");
   });
 
+  it("names the stored order in the greeting", () => {
+    expect(buildOrderMessage({ ...order, pedido: 57 })).toMatch(/^Hola Power Meals, quiero hacer el pedido #57\.\n/);
+    expect(buildOrderMessage(order)).toMatch(/^Hola Power Meals, quiero hacer un pedido\.\n/);
+  });
+
   it("adds notes only when present", () => {
     expect(buildOrderMessage({ ...order, notas: "Sin cebolla" })).toContain("Notas: Sin cebolla");
   });

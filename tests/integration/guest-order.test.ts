@@ -10,7 +10,9 @@ import { createUser, pickupBody } from "../helpers/factory";
 
 const userOrders = (userId: string) => getDb().select().from(schema.orders).where(eq(schema.orders.userId, userId));
 
-describe("guest WhatsApp order", () => {
+// The snapshot path is how a release before guest orders were saved on send left them. It stays until phase 5 of
+// docs/plans/pickup-scheduling.md, so a guest who sent an order just before the deploy still gets it on sign-in.
+describe("guest WhatsApp snapshot (old releases)", () => {
   it("is claimed by a login on the same session and uses the account email", async () => {
     const user = await createUser({ email: "cuenta@example.com" });
     await rememberWhatsAppOrder("browser-a", {
@@ -23,6 +25,21 @@ describe("guest WhatsApp order", () => {
     expect(orders).toMatchObject([{ status: "ordered_whatsapp", customerEmail: "cuenta@example.com", totalCents: 3 * 13_900 }]);
     expect(await getRedis().exists(whatsAppOrderKey("browser-a"))).toBe(0);
     expect(await claimWhatsAppOrder("browser-a", user.id)).toBe(false);
+  });
+
+  it("keeps the pickup window checked when the guest sent it, even once that hour has passed", async () => {
+    const user = await createUser();
+    const window = { start: "2026-12-01T20:00:00.000Z", end: "2026-12-01T21:00:00.000Z" };
+    await rememberWhatsAppOrder("browser-a", { input: readCheckoutInput(pickupBody()), items: [{ item: meal(), quantity: 1 }], pickup: window });
+    await claimWhatsAppOrder("browser-a", user.id);
+    expect(await userOrders(user.id)).toMatchObject([{ pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) }]);
+  });
+
+  it("treats a snapshot from before pickup windows as ASAP", async () => {
+    const user = await createUser();
+    await rememberWhatsAppOrder("browser-a", { input: readCheckoutInput(pickupBody()), items: [{ item: meal(), quantity: 1 }] });
+    await claimWhatsAppOrder("browser-a", user.id);
+    expect(await userOrders(user.id)).toMatchObject([{ pickupWindowStart: null, pickupWindowEnd: null }]);
   });
 
   it("keeps the email typed at checkout over the account email", async () => {

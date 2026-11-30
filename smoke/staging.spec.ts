@@ -36,10 +36,10 @@ let orderNumber = 0;
  */
 const HANDOFF_MS = 4 * 60_000;
 
-function handOff(action: string, fields: Record<string, string>) {
+function handOff(action: string, fields: Record<string, string>, waitingFor = "the email") {
   console.log(`\n  >>> In your own browser, ${action}:`);
   for (const [label, value] of Object.entries(fields)) console.log(`        ${label}: ${value}`);
-  console.log(`      Waiting up to ${HANDOFF_MS / 60_000} minutes for the email.\n`);
+  console.log(`      Waiting up to ${HANDOFF_MS / 60_000} minutes for ${waitingFor}.\n`);
 }
 
 async function signedIn(page: Page) {
@@ -65,10 +65,10 @@ async function kitchenBoard(browser: Browser) {
 }
 
 /** Clicks the order's one forward step in the board column it is in. */
-async function advance(board: Page, column: string, action: string) {
+async function advance(board: Page, column: string, action: string, number = orderNumber) {
   await board.getByRole("tab", { name: new RegExp(`^${column}`) }).click();
   // Matched on the number's own element: the card's text runs "Pedido #4" straight into its date ("29 nov…").
-  const card = board.getByRole("listitem").filter({ has: board.getByText(`Pedido #${orderNumber}`, { exact: true }) });
+  const card = board.getByRole("listitem").filter({ has: board.getByText(`Pedido #${number}`, { exact: true }) });
   await card.getByRole("button", { name: action }).click();
   await expect(card).toBeHidden();
 }
@@ -122,13 +122,43 @@ test("the customer signs out and back in with the password", async ({ page }) =>
   await signedIn(page);
 });
 
-test("a guest builds a plate and gets a written WhatsApp order", async ({ page }) => {
-  await page.goto("/pedido");
-  await confirmPlate(page, { base: "Arroz", protein: "Pollo", price: "$139" });
-  await fillPickup(page);
-  const message = await submitWhatsApp(page);
-  expect(message).toContain(`Punto: ${kitchen}`);
-  expect(message).toContain("Pollo + arroz + veggies · Regular");
+test("a guest order reaches the kitchen board, and the paid email goes to the address the guest typed", async ({ page, browser, baseURL }) => {
+  // Guest orders are behind Turnstile too, so a person places this one.
+  const guestEmail = `guest-${runId}@${domain}`;
+  const note = `smoke ${runId}`;
+  handOff(
+    `signed out (a private window works), place an order at ${baseURL}/pedido. You don't need to send the WhatsApp message`,
+    {
+      Platillo: "any one plate",
+      Nombre: "Prueba Invitado",
+      Teléfono: "664 555 0100",
+      Correo: guestEmail,
+      "Punto de recolección": kitchen,
+      "¿Cuándo recoges?": "Programar, any day and hour",
+      Notas: note,
+    },
+    "the order on the kitchen board",
+  );
+
+  // The board polls every 10 seconds.
+  const board = await kitchenBoard(browser);
+  const card = board.getByRole("listitem").filter({ hasText: `Nota: ${note}` });
+  await expect(card).toBeVisible({ timeout: HANDOFF_MS });
+  await expect(card.getByText(/^Recoger: /)).not.toHaveText("Recoger: Lo antes posible");
+  const guestNumber = Number((await card.getByText(/^Pedido #\d+$/).textContent())!.replace(/\D/g, ""));
+  console.log(`  Guest order #${guestNumber} for ${guestEmail}`);
+
+  await advance(board, "Pedido por WhatsApp", "Confirmar transferencia", guestNumber);
+  const email = await mailbox.waitFor(guestEmail, `Pedido #${guestNumber} pagado`);
+  const receipt = firstLink(email);
+  await page.goto(receipt.pathname + receipt.search);
+  await expect(page.getByText("Tu pago está confirmado.", { exact: false })).toBeVisible();
+
+  // Through to delivered, so the watchdog never sees it sitting paid.
+  await advance(board, "Pagado", "Empezar a preparar", guestNumber);
+  await advance(board, "En preparación", "Marcar listo", guestNumber);
+  await advance(board, "Listo", "Marcar entregado", guestNumber);
+  await board.context().close();
 });
 
 test("a signed-in WhatsApp order shows in the history with its receipt", async ({ page }) => {

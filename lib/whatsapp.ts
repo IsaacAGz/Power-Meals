@@ -10,6 +10,8 @@ export function buildWhatsAppUrl(message: string) {
 export type OrderLine = { name: string; price: number; quantity: number };
 
 export type OrderSummary = {
+  /** The stored order's number, so staff can match the transfer. */
+  pedido?: number;
   nombre: string;
   telefono: string;
   metodo: "entrega" | "recoleccion";
@@ -38,7 +40,7 @@ export function buildOrderMessage(order: OrderSummary) {
       : [`Método: Recolección`, `Punto: ${order.punto ?? ""}`, ...(order.recoger ? [`Recoger: ${order.recoger}`] : [])];
 
   return [
-    "Hola Power Meals, quiero hacer un pedido.",
+    order.pedido ? `Hola Power Meals, quiero hacer el pedido #${order.pedido}.` : "Hola Power Meals, quiero hacer un pedido.",
     "",
     `Nombre: ${order.nombre}`,
     `Teléfono: ${order.telefono}`,

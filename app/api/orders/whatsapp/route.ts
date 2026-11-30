@@ -1,24 +1,32 @@
 import { getCurrentUser } from "@/lib/auth/dal";
-import { ensureCartOwner, getPricedCart } from "@/lib/cart";
-import { readCheckoutInput, validateCheckout } from "@/lib/orders/checkout-input";
+import { verifyTurnstile } from "@/lib/auth/turnstile";
+import { clearGuestCart, ensureCartOwner, getPricedCart } from "@/lib/cart";
+import { readCheckoutInput, validateCheckout, type WhatsAppOrderResponse } from "@/lib/orders/checkout-input";
 import { createWhatsAppOrder } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
+import { rememberGuestOrder } from "@/lib/orders/guest";
 import { checkOrderPickup } from "@/lib/orders/pickup";
-import { rememberWhatsAppOrder } from "@/lib/orders/whatsapp";
+import { receiptPath } from "@/lib/orders/ref";
 import { log } from "@/lib/log";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { clientIp, isSameOrigin, readJsonBody, requestId } from "@/lib/request";
 
 const fail = (status: number, body: Record<string, unknown>) => Response.json({ ok: false, ...body }, { status });
 
+/** Guest orders hold kitchen time before anyone pays, so each IP and each phone gets a few per hour. */
+const GUEST_ORDERS_PER_HOUR = 3;
+const HOUR = 60 * 60;
+
 /**
- * Records a WhatsApp checkout. A logged-in customer gets an ordered_whatsapp row immediately.
- * A guest only gets a session snapshot, saved as an order if that same browser later logs in.
+ * Places a WhatsApp order (ordered_whatsapp, unpaid) and returns its number and receipt link, which go into the
+ * customer's WhatsApp message. Signed-in customers order on their account. Guests pass Turnstile and a per-IP and
+ * per-phone limit; their order is remembered on the session and attached to the account if that browser signs in.
  */
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) return fail(403, { message: "Solicitud no permitida." });
 
-  const limit = await hitRateLimit(`whatsapp:ip:${clientIp(request)}`, 10, 10 * 60);
+  const ip = clientIp(request);
+  const limit = await hitRateLimit(`whatsapp:ip:${ip}`, 10, 10 * 60);
   if (!limit.allowed) return fail(429, { message: "Demasiados intentos. Espera unos minutos e intenta de nuevo." });
 
   const body = await readJsonBody(request);
@@ -43,23 +51,38 @@ export async function POST(request: Request) {
 
   const user = await getCurrentUser();
   if (!user) {
-    await rememberWhatsAppOrder(owner.sessionId, {
-      input,
-      items: lines.map((line) => ({ item: line.item, quantity: line.quantity })),
-      pickup: pickup.window && { start: pickup.window.start.toISOString(), end: pickup.window.end.toISOString() },
-    });
-    return Response.json({ ok: true, saved: false });
+    // Last, after every cheap check: a Turnstile token works once, and only verified sends count toward the limits.
+    const token = typeof body.turnstileToken === "string" ? body.turnstileToken : "";
+    if (!(await verifyTurnstile(token, ip))) {
+      return fail(400, { message: "Confirma que no eres un robot e intenta de nuevo." });
+    }
+    const phone = input.telefono.replace(/\D/g, "");
+    for (const key of [`whatsapp:guest:ip:${ip}`, `whatsapp:guest:phone:${phone}`]) {
+      if (!(await hitRateLimit(key, GUEST_ORDERS_PER_HOUR, HOUR)).allowed) {
+        return fail(429, { message: "Ya enviaste varios pedidos. Espera un rato o inicia sesión para enviar más." });
+      }
+    }
   }
 
   const order = await createWhatsAppOrder({
-    userId: user.id,
-    customer: { name: input.nombre, email: input.correo || user.email, phone: input.telefono },
+    userId: user?.id ?? null,
+    customer: { name: input.nombre, email: input.correo || user?.email || "", phone: input.telefono },
     fulfillment: target.fulfillment,
     kitchenFacilityId: target.kitchenFacilityId,
     notes: input.notas || null,
     lines,
     pickupWindow: pickup.window,
   });
-  log.info("whatsapp.order_created", { requestId: requestId(request), orderId: order.id, userId: user.id });
-  return Response.json({ ok: true, saved: true });
+  if (!user) {
+    await clearGuestCart(owner.sessionId);
+    await rememberGuestOrder(owner.sessionId, order.id);
+  }
+  log.info("whatsapp.order_created", { requestId: requestId(request), orderId: order.id, userId: user?.id ?? null });
+
+  return Response.json({
+    ok: true,
+    saved: true,
+    orderNumber: order.orderNumber,
+    receiptPath: receiptPath(order.publicOrderRef),
+  } satisfies WhatsAppOrderResponse);
 }
