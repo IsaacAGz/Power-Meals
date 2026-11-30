@@ -51,6 +51,12 @@ describe("validateCheckout", () => {
     expect(validate({ ...pickup, telefono: "1".repeat(16) })).toHaveProperty("telefono");
     expect(validate({ ...pickup, telefono: "+1 (619) 600-1137" })).toEqual({});
   });
+
+  it("reads the pickup choice, defaulting to ASAP, and rejects an unreadable one", () => {
+    expect(readCheckoutInput(pickup).recoger).toBe("asap");
+    expect(readCheckoutInput({ ...pickup, recoger: "2026-12-01T12:00:00-08:00" }).recoger).toBe("2026-12-01T20:00:00.000Z");
+    expect(validate({ ...pickup, recoger: "mañana" })).toEqual({ recoger: "Elige cuándo recoges." });
+  });
 });
 
 describe("parseRegistration", () => {

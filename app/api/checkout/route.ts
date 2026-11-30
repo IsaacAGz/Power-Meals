@@ -4,6 +4,7 @@ import { createRedirectCharge, isOpenpayConfigured, OpenpayError } from "@/lib/o
 import { readCheckoutInput, validateCheckout } from "@/lib/orders/checkout-input";
 import { abandonOrder, attachChargeToOrder, createPendingOrder } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
+import { checkOrderPickup } from "@/lib/orders/pickup";
 import { rememberCheckoutCart } from "@/lib/orders/payment";
 import { receiptPath } from "@/lib/orders/ref";
 import { errorMessage, log } from "@/lib/log";
@@ -40,13 +41,18 @@ export async function POST(request: Request) {
     });
   }
 
+  const pickup = checkOrderPickup(target.kitchenSlug, lines, input.recoger);
+  if (!pickup.ok) return fail(400, { errors: { recoger: pickup.message } });
+
   const user = await getCurrentUser();
   const order = await createPendingOrder({
     userId: user?.id ?? null,
     customer: { name: input.nombre, email: input.correo, phone: input.telefono },
-    ...target,
+    fulfillment: target.fulfillment,
+    kitchenFacilityId: target.kitchenFacilityId,
     notes: input.notas || null,
     lines,
+    pickupWindow: pickup.window,
   });
 
   try {

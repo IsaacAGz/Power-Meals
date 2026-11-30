@@ -67,6 +67,7 @@ function blocks(ticket: KitchenTicket, width: number): Block[] {
       (text) => ({ text }),
     ),
     ...(ticket.address ? wrap(ticket.address, width).map((text) => ({ text })) : []),
+    ...(ticket.pickup ? wrap(`RECOGER: ${ticket.pickup.replace(/[–—]/g, "-")}`, width).map((text): Block => ({ text, style: "bold" })) : []),
     rule,
   ];
 

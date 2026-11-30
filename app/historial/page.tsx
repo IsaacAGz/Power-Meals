@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth/dal";
 import { getDb, schema } from "@/lib/db";
 import { formatCents } from "@/lib/format";
 import { receiptPath } from "@/lib/orders/ref";
+import { formatPickup } from "@/lib/orders/pickup-window";
 import { buttonPrimary, container } from "@/lib/ui";
 
 export const metadata: Metadata = {
@@ -38,6 +39,8 @@ export default async function HistorialPage() {
       fulfillmentType: schema.orders.fulfillmentType,
       totalCents: schema.orders.totalCents,
       createdAt: schema.orders.createdAt,
+      pickupWindowStart: schema.orders.pickupWindowStart,
+      pickupWindowEnd: schema.orders.pickupWindowEnd,
     })
     .from(schema.orders)
     .where(eq(schema.orders.userId, user.id))
@@ -75,6 +78,11 @@ export default async function HistorialPage() {
                       {dateFormat.format(order.createdAt)} ·{" "}
                       {order.fulfillmentType === "delivery" ? "Entrega" : "Recolección"}
                     </p>
+                    {order.fulfillmentType === "pickup" && (
+                      <p className="text-sm text-muted">
+                        Recoger: {formatPickup({ start: order.pickupWindowStart, end: order.pickupWindowEnd }, "short")}
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-6">
                     <div className="text-right">

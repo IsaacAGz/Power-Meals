@@ -62,6 +62,11 @@ export const kitchenLocations = [
 
 export type KitchenSlug = (typeof kitchenLocations)[number]["slug"];
 
+/** Opening hours by kitchen slug; undefined for an unknown kitchen. */
+export function kitchenHours(slug: string): WeekHours | undefined {
+  return kitchenLocations.find((kitchen) => kitchen.slug === slug)?.hours;
+}
+
 const DAY_NAMES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"] as const;
 const DAY_SHORT = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"] as const;
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleNotch } from "@phosphor-icons/react";
 import { formatCents } from "@/lib/format";
+import { formatPickup } from "@/lib/orders/pickup-window";
 import { advanceKitchenOrder } from "@/lib/kitchen/actions";
 import {
   emptyKitchenCounts,
@@ -214,6 +215,9 @@ function OrderCard({
       <div className="mt-4 grid gap-1 text-[16px] leading-relaxed">
         <p className="font-semibold">{order.customerName}</p>
         <p className="font-mono tabular-nums">{order.customerPhone}</p>
+        <p className="font-semibold">
+          Recoger: {formatPickup({ start: order.pickupStart, end: order.pickupEnd }, "short")}
+        </p>
         <p>
           {order.fulfillment === "delivery" ? "Entrega" : "Recolección"}
           {order.place ? ` · ${order.place}` : ""}

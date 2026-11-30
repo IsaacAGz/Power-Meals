@@ -1,6 +1,8 @@
 // Shared by the checkout form (client) and POST /api/checkout (server), so both report the same errors.
 
-export type CheckoutField = "nombre" | "telefono" | "correo" | "zona" | "direccion" | "punto";
+import { readPickupChoice } from "./pickup-window";
+
+export type CheckoutField = "nombre" | "telefono" | "correo" | "zona" | "direccion" | "punto" | "recoger";
 export type CheckoutErrors = Partial<Record<CheckoutField, string>>;
 
 export type CheckoutInput = {
@@ -12,6 +14,8 @@ export type CheckoutInput = {
   direccion: string;
   punto: string;
   notas: string;
+  /** "asap" or the chosen pickup window's start (ISO). "" when the posted value was not readable. */
+  recoger: string;
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -27,6 +31,7 @@ export function readCheckoutInput(body: Record<string, unknown>): CheckoutInput 
     direccion: text(body.direccion, 200),
     punto: text(body.punto, 80),
     notas: text(body.notas, 500),
+    recoger: readPickupChoice(body.recoger),
   };
 }
 
@@ -44,5 +49,6 @@ export function validateCheckout(input: CheckoutInput, { requireEmail }: { requi
   } else if (!input.punto) {
     errors.punto = "Elige un punto de recolección.";
   }
+  if (!input.recoger) errors.recoger = "Elige cuándo recoges.";
   return errors;
 }

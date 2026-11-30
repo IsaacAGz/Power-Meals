@@ -86,6 +86,13 @@ describe("buildOrderMessage", () => {
     expect(message).not.toContain("Notas:");
   });
 
+  it("writes the pickup time under the point when given", () => {
+    expect(buildOrderMessage({ ...order, recoger: "martes 1 de diciembre, 12:00 – 13:00" })).toContain(
+      "Punto: Otay\nRecoger: martes 1 de diciembre, 12:00 – 13:00\n",
+    );
+    expect(buildOrderMessage(order)).not.toContain("Recoger:");
+  });
+
   it("adds notes only when present", () => {
     expect(buildOrderMessage({ ...order, notas: "Sin cebolla" })).toContain("Notas: Sin cebolla");
   });

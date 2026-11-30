@@ -14,6 +14,8 @@ export type PendingOrderInput = {
   kitchenFacilityId: string;
   notes: string | null;
   lines: ResolvedLine[];
+  /** null or absent: as soon as possible. */
+  pickupWindow?: { start: Date; end: Date } | null;
 };
 
 const composition = (meal: ResolvedMeal) => ({
@@ -87,6 +89,8 @@ async function insertOrder(tx: Tx, input: PendingOrderInput, status: "pending_pa
       subtotalCents: totalCents,
       totalCents,
       notes: input.notes,
+      pickupWindowStart: input.pickupWindow?.start ?? null,
+      pickupWindowEnd: input.pickupWindow?.end ?? null,
     })
     .returning({ id: schema.orders.id, orderNumber: schema.orders.orderNumber });
 
