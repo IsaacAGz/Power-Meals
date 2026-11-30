@@ -30,12 +30,16 @@ const customer = {
 };
 let orderNumber = 0;
 
-/** Waits for the Turnstile widget to hand the form a token, which may need a click in the visible browser. */
-async function passTurnstile(page: Page, submit: string) {
-  const button = page.getByRole("button", { name: submit });
-  console.log(`  Waiting for Turnstile on ${new URL(page.url()).pathname}; click the checkbox if it asks.`);
-  await expect(button).toBeEnabled({ timeout: 120_000 });
-  return button;
+/**
+ * Registration and the reset request are behind Turnstile, which refuses any browser a test drives (that is its
+ * job). So a person submits those two forms in their own browser, and the suite waits for the email they cause.
+ */
+const HANDOFF_MS = 4 * 60_000;
+
+function handOff(action: string, fields: Record<string, string>) {
+  console.log(`\n  >>> In your own browser, ${action}:`);
+  for (const [label, value] of Object.entries(fields)) console.log(`        ${label}: ${value}`);
+  console.log(`      Waiting up to ${HANDOFF_MS / 60_000} minutes for the email.\n`);
 }
 
 async function signedIn(page: Page) {
@@ -60,7 +64,8 @@ async function kitchenBoard(browser: Browser) {
 /** Clicks the order's one forward step in the board column it is in. */
 async function advance(board: Page, column: string, action: string) {
   await board.getByRole("tab", { name: new RegExp(`^${column}`) }).click();
-  const card = board.getByRole("listitem").filter({ hasText: new RegExp(`Pedido #${orderNumber}(?!\\d)`) });
+  // Matched on the number's own element: the card's text runs "Pedido #4" straight into its date ("29 nov…").
+  const card = board.getByRole("listitem").filter({ has: board.getByText(`Pedido #${orderNumber}`, { exact: true }) });
   await card.getByRole("button", { name: action }).click();
   await expect(card).toBeHidden();
 }
@@ -85,13 +90,13 @@ test("the site answers over HTTPS through CloudFront with its security headers",
   }
 });
 
-test("a new customer registers and confirms the account from the email", async ({ page }) => {
-  await page.goto("/registro");
-  await page.getByLabel("Nombre").fill(customer.name);
-  await page.getByLabel("Correo").fill(customer.email);
-  await page.getByLabel("Contraseña").fill(customer.password);
-  await (await passTurnstile(page, "Crear cuenta")).click();
-  await expect(page.getByText("Revisa tu correo.", { exact: false })).toBeVisible();
+test("a new customer registers and confirms the account from the email", async ({ page, baseURL }) => {
+  handOff(`create an account at ${baseURL}/registro`, {
+    Nombre: customer.name,
+    Correo: customer.email,
+    Contraseña: customer.password,
+  });
+  const email = await mailbox.waitFor(customer.email, "Confirma tu correo", { timeoutMs: HANDOFF_MS });
 
   // Not usable before confirming.
   await page.goto("/ingresar");
@@ -100,7 +105,6 @@ test("a new customer registers and confirms the account from the email", async (
   await page.getByRole("button", { name: "Iniciar sesión" }).click();
   await expect(page.getByText("Confirma tu correo antes de iniciar sesión.", { exact: false })).toBeVisible();
 
-  const email = await mailbox.waitFor(customer.email, "Confirma tu correo");
   const link = firstLink(email);
   expect(link.origin).toBe(new URL(page.url()).origin);
   await page.goto(link.pathname + link.search);
@@ -158,13 +162,9 @@ test("the kitchen confirms the transfer and the customer is emailed the receipt"
   await expect(page.getByText("Entregado").first()).toBeVisible();
 });
 
-test("the customer resets the password from the email and the old one stops working", async ({ page }) => {
-  await page.goto("/recuperar");
-  await page.getByLabel("Correo").fill(customer.email);
-  await (await passTurnstile(page, "Enviar enlace")).click();
-  await expect(page.getByText("te enviamos un enlace", { exact: false })).toBeVisible();
-
-  const email = await mailbox.waitFor(customer.email, "Restablece tu contraseña");
+test("the customer resets the password from the email and the old one stops working", async ({ page, baseURL }) => {
+  handOff(`ask for a password reset at ${baseURL}/recuperar`, { Correo: customer.email });
+  const email = await mailbox.waitFor(customer.email, "Restablece tu contraseña", { timeoutMs: HANDOFF_MS });
   const link = firstLink(email);
   await page.goto(link.pathname + link.search);
   await page.getByLabel("Nueva contraseña").fill(customer.newPassword);

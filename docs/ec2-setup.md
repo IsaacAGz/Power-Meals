@@ -359,7 +359,7 @@ psql "$DATABASE_URL" -c "select o.order_number, n.channel, n.status, n.attempts,
 
 ## 7. Nginx
 
-Behind CloudFront, nginx sees an edge IP, so every rate limit (including 5 logins a minute) would be shared by everyone on the same edge. The server block restores the viewer IP from `X-Forwarded-For`, trusting only CloudFront's origin-facing ranges. Those ranges come from AWS's `ip-ranges.json` and change over time, so [`scripts/cloudfront-real-ip.mjs`](../scripts/cloudfront-real-ip.mjs) writes them to `/etc/nginx/snippets/cloudfront-real-ip.conf` and a daily timer keeps them current. It replaces the file only when the ranges change, checks it with `nginx -t` (restoring the old list if that fails) and reloads nginx. A failed run logs `cloudfront_ips.failed`, a `level = "error"` line the CloudWatch alarm picks up; nginx keeps the last good list meanwhile.
+Behind CloudFront, nginx sees an edge IP, so every rate limit would be shared by everyone on the same edge. The server block restores the viewer IP from `X-Forwarded-For`, trusting only CloudFront's origin-facing ranges. Those ranges come from AWS's `ip-ranges.json` and change over time, so [`scripts/cloudfront-real-ip.mjs`](../scripts/cloudfront-real-ip.mjs) writes them to `/etc/nginx/snippets/cloudfront-real-ip.conf` and a daily timer keeps them current. It replaces the file only when the ranges change, checks it with `nginx -t` (restoring the old list if that fails) and reloads nginx. A failed run logs `cloudfront_ips.failed`, a `level = "error"` line the CloudWatch alarm picks up; nginx keeps the last good list meanwhile.
 
 Create the list before merging the server block, since the block includes it:
 

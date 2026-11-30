@@ -5,12 +5,12 @@ A real browser against the deployed site (`https://staging.powermealstj.com` by 
 It runs, in order:
 
 1. HTTPS through CloudFront, CSP and HSTS headers, HTTP redirects to HTTPS, `/api/health` closed from outside.
-2. Register `run-<time>@smoke.powermealstj.com`, sign-in refused before confirming, open the confirmation email, land signed in.
+2. Register `run-<time>@smoke.powermealstj.com` (you submit this form, see below), sign-in refused before confirming, open the confirmation email, land signed in.
 3. Sign out and back in.
 4. Guest WhatsApp order: the message names the kitchen, nothing is stored.
 5. Signed-in WhatsApp order: it shows in `/historial`, the receipt says the transfer is pending.
 6. The kitchen account confirms the transfer, the "Pedido #N pagado" email arrives, its receipt link says paid, then the order is moved through to delivered.
-7. Password reset from the email; the old password stops working.
+7. Password reset from the email (you submit the request); the old password stops working.
 
 The manual check stays manual: place one order from a real phone on mobile data.
 
@@ -71,7 +71,7 @@ SMOKE_STAFF_PASSWORD=...
 npm run smoke
 ```
 
-The browser is visible: registration and password reset wait up to two minutes for Turnstile, so click its checkbox if it asks. Set `SMOKE_HEADLESS=1` to hide it (Turnstile may then refuse). A failed step skips the rest; the trace is in `test-results/smoke/` (`npx playwright show-trace <file>`).
+Registration and the password-reset request are behind Turnstile, which refuses any browser a test drives, so the suite hands those two forms to you: it prints the name, email and password to use, you submit the form in your own browser, and it waits up to four minutes for the email and carries on. Everything else runs by itself. The test browser is visible; set `SMOKE_HEADLESS=1` to hide it. A failed step skips the rest; the trace is in `test-results/smoke/` (`npx playwright show-trace <file>`).
 
 ## Cleaning up
 
