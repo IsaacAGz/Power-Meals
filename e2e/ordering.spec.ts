@@ -1,10 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { confirmPlate, CUSTOMER, db, latestOrder, signIn, STAFF, submitWhatsApp } from "./support";
 
+/** Fills the customer and Otay pickup, scheduled for the first window offered, so the run works at any hour. */
 async function fillPickup(page: import("@playwright/test").Page) {
   await page.getByLabel("Nombre").fill(CUSTOMER.name);
   await page.getByLabel("Teléfono", { exact: true }).fill("664 123 4567");
   await page.getByLabel("Punto de recolección").selectOption({ label: "Otay" });
+  await page.getByText("Programar", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Programar" })).toBeChecked();
+  const day = await page.getByLabel("Día").locator("option:checked").innerText();
+  const hours = await page.getByLabel("Horario").locator("option:checked").innerText();
+  // "Hoy, lunes 30 de noviembre" → "lunes 30 de noviembre, 15:00 – 16:00"
+  return `${day.replace(/^(Hoy|Mañana), /, "")}, ${hours}`;
 }
 
 test("a guest builds plates and sends a written order to WhatsApp without creating one", async ({ page }) => {
@@ -18,11 +25,12 @@ test("a guest builds plates and sends a written order to WhatsApp without creati
   await expect(page.getByText("Salmón + camote + veggies · Regular").first()).toBeVisible();
 
   await expect(page.getByRole("radio", { name: "Entrega a domicilio" })).toBeDisabled();
-  await fillPickup(page);
+  const pickup = await fillPickup(page);
   const message = await submitWhatsApp(page);
 
   expect(message).toContain("Método: Recolección");
   expect(message).toContain("Punto: Otay");
+  expect(message).toContain(`\nRecoger: ${pickup}\n`);
   expect(message).toContain("Pollo + arroz + veggies · Regular");
   expect(message).toContain("Total estimado: $353 MXN");
   expect(await countOrders()).toBe(ordersBefore);
@@ -70,7 +78,7 @@ test("a signed-in WhatsApp order is confirmed paid by the Otay kitchen and the r
 
   await signIn(page, CUSTOMER, "/pedido");
   await confirmPlate(page, { base: "Arroz", protein: "Asada", price: "$164" });
-  await fillPickup(page);
+  const pickup = await fillPickup(page);
   await submitWhatsApp(page);
 
   await expect.poll(async () => (await latestOrder(CUSTOMER.email))?.status).toBe("ordered_whatsapp");
@@ -79,11 +87,13 @@ test("a signed-in WhatsApp order is confirmed paid by the Otay kitchen and the r
   await page.goto(`/pedido/success?order_ref=${order.public_order_ref}`);
   await expect(page.getByText(`#${order.order_number}`)).toBeVisible();
   await expect(page.getByText("El pago por transferencia sigue pendiente.", { exact: false })).toBeVisible();
+  await expect(page.getByText(pickup)).toBeVisible();
 
   const kitchen = await browser.newPage();
   await signIn(kitchen, STAFF, "/kitchen/dashboard");
   await expect(kitchen.getByText("Cocina Otay")).toBeVisible();
   await expect(kitchen.getByText(`#${order.order_number}`)).toBeVisible();
+  await expect(kitchen.getByText(/^Recoger: \w{3} \d{1,2} \w{3}, \d{2}:\d{2} – \d{2}:\d{2}$/)).toBeVisible();
   await kitchen.getByRole("button", { name: "Confirmar transferencia" }).click();
   await expect.poll(async () => (await latestOrder(CUSTOMER.email))?.status).toBe("paid");
   await kitchen.close();

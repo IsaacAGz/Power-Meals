@@ -269,6 +269,9 @@ export const orders = pgTable(
     totalCents: integer("total_cents").notNull(),
     notes: text("notes"),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    // Both null: as soon as possible. Otherwise the 1-hour pickup window the customer chose.
+    pickupWindowStart: timestamp("pickup_window_start", { withTimezone: true }),
+    pickupWindowEnd: timestamp("pickup_window_end", { withTimezone: true }),
     ...timestamps,
   },
   (table) => [
@@ -280,6 +283,11 @@ export const orders = pgTable(
         OR (${table.fulfillmentType} = 'pickup' AND ${table.pickupPointId} IS NOT NULL AND ${table.deliveryZoneId} IS NULL)`,
     ),
     check("orders_total_positive", sql`${table.totalCents} > 0`),
+    check(
+      "orders_pickup_window",
+      sql`(${table.pickupWindowStart} IS NULL AND ${table.pickupWindowEnd} IS NULL)
+        OR (${table.pickupWindowStart} IS NOT NULL AND ${table.pickupWindowEnd} > ${table.pickupWindowStart})`,
+    ),
   ],
 );
 

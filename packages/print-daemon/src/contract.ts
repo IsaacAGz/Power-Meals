@@ -15,6 +15,8 @@ export type KitchenTicket = {
   address: string | null;
   notes: string | null;
   totalCents: number;
+  /** "mar 1 dic, 12:00 – 13:00" or "Lo antes posible". Absent from tickets sent before pickup windows existed. */
+  pickup?: string;
   lines: { name: string; quantity: number; detail: string; slots: { name: string; detail: string }[] }[];
 };
 

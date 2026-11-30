@@ -51,6 +51,9 @@ async function fillPickup(page: Page) {
   await page.getByLabel("Nombre").fill(customer.name);
   await page.getByLabel("Teléfono", { exact: true }).fill("664 123 4567");
   await page.getByLabel("Punto de recolección").selectOption({ label: kitchen });
+  // Scheduled, so the run works at any hour (ASAP needs the kitchen open).
+  await page.getByText("Programar", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Programar" })).toBeChecked();
 }
 
 async function kitchenBoard(browser: Browser) {

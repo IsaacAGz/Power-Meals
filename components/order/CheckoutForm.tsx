@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
-import { CaretDown, CircleNotch, CreditCard, WarningCircle, WhatsappLogo } from "@phosphor-icons/react";
+import { useRef, useState, type FormEvent } from "react";
+import { CircleNotch, CreditCard, WarningCircle, WhatsappLogo } from "@phosphor-icons/react";
 import type { CartView } from "@/lib/cart/view";
 import { formatCents, groupNames } from "@/lib/format";
 import { validateCheckout, type CheckoutErrors, type CheckoutField, type CheckoutInput } from "@/lib/orders/checkout-input";
+import { ASAP, formatPickup, type PickupOptions } from "@/lib/orders/pickup-window";
 import { buttonPrimary, inputBase, inputClass, textLink } from "@/lib/ui";
 import { buildOrderMessage, buildWhatsAppUrl } from "@/lib/whatsapp";
 import { FormField } from "../FormField";
+import { PickupPicker } from "./PickupPicker";
+import { SelectShell } from "./SelectShell";
 export type ZoneOption = { slug: string; name: string; days: string };
 export type PointOption = { slug: string; name: string; address: string };
 
@@ -45,7 +48,9 @@ export function CheckoutForm({
     direccion: "",
     punto: initialPoint ?? "",
     notas: "",
+    recoger: ASAP,
   });
+  const [pickupOptions, setPickupOptions] = useState<PickupOptions | null>(null);
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState<Pending>(null);
@@ -125,6 +130,7 @@ export function CheckoutForm({
         zona: zone?.name,
         direccion: input.direccion.trim(),
         punto: point ? (point.address ? `${point.name}, ${point.address}` : point.name) : undefined,
+        recoger: pickupLabel(input.recoger, pickupOptions),
         lineas: cart.lines.map((line) => ({
           name: line.slotNames.length > 0 ? `${line.displayName} (${groupNames(line.slotNames).join("; ")})` : line.displayName,
           price: line.unitPriceCents / 100,
@@ -317,7 +323,18 @@ export function CheckoutForm({
         )}
       </fieldset>
 
-      <FormField label="Notas (opcional)" hint="Alergias, sin cebolla, horario preferido, etc.">
+      {input.metodo === "recoleccion" && (
+        <PickupPicker
+          punto={input.punto}
+          plates={cart.mealCount}
+          value={input.recoger}
+          error={errors.recoger}
+          onChange={(recoger) => set({ recoger })}
+          onOptions={setPickupOptions}
+        />
+      )}
+
+      <FormField label="Notas (opcional)" hint="Alergias, sin cebolla, etc.">
         {(props) => (
           <textarea
             {...props}
@@ -394,15 +411,8 @@ export function CheckoutForm({
   );
 }
 
-function SelectShell({ children }: { children: ReactNode }) {
-  return (
-    <div className="relative">
-      {children}
-      <CaretDown
-        weight="bold"
-        aria-hidden
-        className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-ink"
-      />
-    </div>
-  );
+/** The Recoger line of the WhatsApp message, from the window the customer picked. */
+function pickupLabel(choice: string, options: PickupOptions | null): string {
+  if (choice === ASAP) return formatPickup(null);
+  return formatPickup(options?.windows.find((window) => window.start === choice));
 }

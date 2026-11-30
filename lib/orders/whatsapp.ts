@@ -12,11 +12,25 @@ import { readCheckoutInput, validateCheckout, type CheckoutInput } from "./check
 import { createWhatsAppOrder } from "./create";
 import { resolveFulfillment } from "./fulfillment";
 
-type Snapshot = { input: CheckoutInput; items: { item: CartItem; quantity: number }[] };
+/** pickup: the window the server already checked when the guest sent the order; null is ASAP. */
+type Snapshot = {
+  input: CheckoutInput;
+  items: { item: CartItem; quantity: number }[];
+  pickup?: { start: string; end: string } | null;
+};
+
+function parsePickup(value: unknown): Snapshot["pickup"] {
+  if (typeof value !== "object" || value === null) return null;
+  const { start, end } = value as { start?: unknown; end?: unknown };
+  if (typeof start !== "string" || typeof end !== "string") return null;
+  const from = Date.parse(start);
+  const to = Date.parse(end);
+  return Number.isNaN(from) || Number.isNaN(to) || to <= from ? null : { start, end };
+}
 
 function parseSnapshot(raw: string): Snapshot | undefined {
   try {
-    const data = JSON.parse(raw) as { input?: unknown; items?: unknown };
+    const data = JSON.parse(raw) as { input?: unknown; items?: unknown; pickup?: unknown };
     if (typeof data.input !== "object" || data.input === null || !Array.isArray(data.items) || data.items.length === 0) {
       return;
     }
@@ -31,7 +45,7 @@ function parseSnapshot(raw: string): Snapshot | undefined {
       if (!item || !Number.isInteger(quantity) || quantity < 1 || quantity > MAX_LINE_QUANTITY) return;
       items.push({ item, quantity });
     }
-    return { input, items };
+    return { input, items, pickup: parsePickup(data.pickup) };
   } catch {
     return;
   }
@@ -54,7 +68,8 @@ async function priceSnapshot(snapshot: Snapshot): Promise<ResolvedLine[] | undef
 }
 
 /**
- * Turns the Redis snapshot for this browser session into an ordered_whatsapp row.
+ * Turns the Redis snapshot for this browser session into an ordered_whatsapp row, with the pickup window checked
+ * when the guest sent it.
  * A line that is no longer in the catalog drops the snapshot and leaves the cart.
  */
 export async function claimWhatsAppOrder(sessionId: string, userId: string) {
@@ -89,9 +104,12 @@ export async function claimWhatsAppOrder(sessionId: string, userId: string) {
         email: snapshot.input.correo || user.email,
         phone: snapshot.input.telefono,
       },
-      ...target,
+      fulfillment: target.fulfillment,
+      kitchenFacilityId: target.kitchenFacilityId,
       notes: snapshot.input.notas || null,
       lines,
+      // Kept as chosen even if that hour has passed: the kitchen already saw it in the customer's message.
+      pickupWindow: snapshot.pickup && { start: new Date(snapshot.pickup.start), end: new Date(snapshot.pickup.end) },
     });
     log.info("whatsapp.order_claimed", { orderId: order.id, userId });
     return true;

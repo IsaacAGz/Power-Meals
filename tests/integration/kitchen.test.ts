@@ -5,6 +5,7 @@ import { sendKitchenTicket } from "@/lib/kitchen/dispatch";
 import { getKitchenBoard, getKitchenTicket } from "@/lib/kitchen/orders";
 import { advanceKitchenOrderStatus } from "@/lib/kitchen/transition";
 import { sendOrderNotification } from "@/lib/orders/notify";
+import { getPublicReceipt } from "@/lib/orders/public-receipt";
 import { createUser, facilityId } from "../helpers/factory";
 import { sentEmails } from "../helpers/outbox";
 import { orderRow, outboxFor, placeWhatsAppOrder } from "../helpers/orders";
@@ -172,6 +173,30 @@ describe("getKitchenBoard and getKitchenTicket", () => {
     const order = await placeWhatsAppOrder();
     await getDb().update(schema.orders).set({ status: "cancelled" }).where(eq(schema.orders.id, order.id));
     expect((await getKitchenBoard(order.kitchenFacilityId)).orders).toEqual([]);
+  });
+
+  it("sorts active orders by pickup time, counting an ASAP order from when it was placed", async () => {
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const tomorrow = await placeWhatsAppOrder({ pickupWindow: { start: at(24 * 60), end: at(25 * 60) } });
+    const asap = await placeWhatsAppOrder();
+    const soonWindow = { start: at(30), end: at(90) };
+    const soon = await placeWhatsAppOrder({ pickupWindow: soonWindow });
+
+    const board = await getKitchenBoard(asap.kitchenFacilityId);
+    expect(board.orders.map((order) => order.id)).toEqual([asap.id, soon.id, tomorrow.id]);
+    expect(board.orders[0]).toMatchObject({ pickupStart: null, pickupEnd: null });
+    expect(board.orders[1]).toMatchObject({ pickupStart: soonWindow.start.toISOString(), pickupEnd: soonWindow.end.toISOString() });
+  });
+
+  it("puts the pickup time on the ticket and the receipt", async () => {
+    const window = { start: new Date("2026-12-01T20:00:00Z"), end: new Date("2026-12-01T21:00:00Z") };
+    const scheduled = await placeWhatsAppOrder({ pickupWindow: window });
+    const asap = await placeWhatsAppOrder();
+
+    expect((await getKitchenTicket(scheduled.id))?.pickup).toBe("mar 1 dic, 12:00 – 13:00");
+    expect((await getKitchenTicket(asap.id))?.pickup).toBe("Lo antes posible");
+    expect((await getPublicReceipt(scheduled.publicOrderRef))?.fulfillment.pickup).toBe("martes 1 de diciembre, 12:00 – 13:00");
+    expect((await getPublicReceipt(asap.publicOrderRef))?.fulfillment.pickup).toBe("Lo antes posible");
   });
 
   it("builds the printed ticket with each line's grams and salsa", async () => {

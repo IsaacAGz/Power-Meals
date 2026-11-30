@@ -3,6 +3,7 @@ import { ensureCartOwner, getPricedCart } from "@/lib/cart";
 import { readCheckoutInput, validateCheckout } from "@/lib/orders/checkout-input";
 import { createWhatsAppOrder } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
+import { checkOrderPickup } from "@/lib/orders/pickup";
 import { rememberWhatsAppOrder } from "@/lib/orders/whatsapp";
 import { log } from "@/lib/log";
 import { hitRateLimit } from "@/lib/rate-limit";
@@ -37,11 +38,15 @@ export async function POST(request: Request) {
     });
   }
 
+  const pickup = checkOrderPickup(target.kitchenSlug, lines, input.recoger);
+  if (!pickup.ok) return fail(400, { errors: { recoger: pickup.message } });
+
   const user = await getCurrentUser();
   if (!user) {
     await rememberWhatsAppOrder(owner.sessionId, {
       input,
       items: lines.map((line) => ({ item: line.item, quantity: line.quantity })),
+      pickup: pickup.window && { start: pickup.window.start.toISOString(), end: pickup.window.end.toISOString() },
     });
     return Response.json({ ok: true, saved: false });
   }
@@ -49,9 +54,11 @@ export async function POST(request: Request) {
   const order = await createWhatsAppOrder({
     userId: user.id,
     customer: { name: input.nombre, email: input.correo || user.email, phone: input.telefono },
-    ...target,
+    fulfillment: target.fulfillment,
+    kitchenFacilityId: target.kitchenFacilityId,
     notes: input.notas || null,
     lines,
+    pickupWindow: pickup.window,
   });
   log.info("whatsapp.order_created", { requestId: requestId(request), orderId: order.id, userId: user.id });
   return Response.json({ ok: true, saved: true });

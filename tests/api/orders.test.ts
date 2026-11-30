@@ -1,17 +1,22 @@
 import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { GET as getCart, POST as addCart, PUT as setCart } from "@/app/api/cart/route";
 import { POST as checkout } from "@/app/api/checkout/route";
 import { GET as kitchenOrders } from "@/app/api/kitchen/orders/route";
 import { GET as publicStatus } from "@/app/api/orders/public-status/route";
 import { POST as whatsAppOrder } from "@/app/api/orders/whatsapp/route";
+import { GET as pickupWindows } from "@/app/api/pickup-windows/route";
 import type { CartView } from "@/lib/cart/view";
 import { whatsAppOrderKey } from "@/lib/cart/keys";
 import { getDb, schema } from "@/lib/db";
 import type { KitchenBoard } from "@/lib/kitchen/types";
+import { kitchenHours } from "@/lib/kitchens";
+import { pickupOptions, type PickupOptions } from "@/lib/orders/pickup-window";
+import { claimWhatsAppOrder } from "@/lib/orders/whatsapp";
 import { getRedis } from "@/lib/redis";
 import { meal } from "../fixtures/catalog";
+import { KITCHENS_OPEN, pinClock } from "../helpers/clock";
 import { sessionCookie } from "../helpers/cookies";
 import { addToCart, createUser, guest, json, pickupBody, post, signIn } from "../helpers/factory";
 import { placeWhatsAppOrder } from "../helpers/orders";
@@ -37,6 +42,9 @@ describe("/api/cart", () => {
 });
 
 describe("POST /api/orders/whatsapp", () => {
+  // ASAP is only allowed while the kitchen is open.
+  beforeEach(() => pinClock());
+
   it("saves a signed-in order as ordered_whatsapp", async () => {
     const user = await createUser();
     const owner = await signIn(user.id);
@@ -66,6 +74,82 @@ describe("POST /api/orders/whatsapp", () => {
     expect(delivery.status).toBe(400);
     expect((await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ punto: "playas" })))).status).toBe(400);
     expect(await getDb().select().from(schema.orders)).toEqual([]);
+  });
+});
+
+describe("pickup windows", () => {
+  beforeEach(() => pinClock());
+
+  const otay = (plates: number, now = KITCHENS_OPEN) => pickupOptions(kitchenHours("otay")!, plates, now);
+  const ordersOf = (userId: string) => getDb().select().from(schema.orders).where(eq(schema.orders.userId, userId));
+
+  it("lists the choices for a point and plate count", async () => {
+    const response = await pickupWindows(new NextRequest("http://localhost:3000/api/pickup-windows?punto=otay&platos=2"));
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const options = await json<PickupOptions>(response);
+    expect(options).toEqual(otay(2));
+    expect(options).toMatchObject({ asap: true, today: "2026-11-30" });
+
+    expect((await pickupWindows(new NextRequest("http://localhost:3000/api/pickup-windows?punto=playas&platos=2"))).status).toBe(404);
+    expect((await pickupWindows(new NextRequest("http://localhost:3000/api/pickup-windows?punto=otay&platos=0"))).status).toBe(400);
+  });
+
+  it("stores the chosen window on a signed-in order", async () => {
+    const user = await createUser();
+    await addToCart(await signIn(user.id), meal(), 2);
+    const window = otay(2).windows[2];
+
+    const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start })));
+    expect(await json(response)).toEqual({ ok: true, saved: true });
+    expect(await ordersOf(user.id)).toMatchObject([{ pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) }]);
+  });
+
+  it("stores an ASAP order without a window, also when no choice is posted", async () => {
+    const user = await createUser();
+    await addToCart(await signIn(user.id), meal(), 1);
+    expect((await whatsAppOrder(post("/api/orders/whatsapp", pickupBody()))).status).toBe(200);
+    expect(await ordersOf(user.id)).toMatchObject([{ pickupWindowStart: null, pickupWindowEnd: null }]);
+  });
+
+  it("rejects a choice the server would not offer, and stores nothing", async () => {
+    const user = await createUser();
+    const owner = await signIn(user.id);
+    await addToCart(owner, meal(), 2);
+    const rejected = async (body: Record<string, unknown>) => {
+      const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody(body)));
+      expect(response.status).toBe(400);
+      return ((await json(response)).errors as Record<string, string>).recoger;
+    };
+
+    // 13:00 today is less than two hours away; 11:30 is not a window start; Sunday Otay is closed.
+    for (const recoger of ["2026-11-30T21:00:00.000Z", "2026-12-01T19:30:00.000Z", "2026-12-06T20:00:00.000Z"]) {
+      expect(await rejected({ recoger })).toBe("Ese horario ya no está disponible. Elige otro.");
+    }
+    expect(await rejected({ recoger: "mañana" })).toBe("Elige cuándo recoges.");
+
+    pinClock(new Date("2026-12-01T06:00:00Z")); // Monday 22:00 in Tijuana
+    expect(await rejected({ recoger: "asap" })).toBe("La cocina está cerrada en este momento. Elige un horario.");
+
+    pinClock();
+    await addToCart(owner, meal(), 5); // 7 plates
+    expect(await rejected({ recoger: "asap" })).toMatch(/24 horas/);
+    expect(await ordersOf(user.id)).toEqual([]);
+  });
+
+  it("keeps a guest's window through the sign-in that saves the order", async () => {
+    const visitor = await guest();
+    await addToCart(visitor, meal(), 2);
+    const window = otay(2).windows[0];
+    expect(await json(await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start }))))).toEqual({
+      ok: true,
+      saved: false,
+    });
+
+    // Even after that hour has passed: the kitchen already saw it in the customer's message.
+    pinClock(new Date("2026-12-02T20:00:00Z"));
+    const user = await createUser();
+    expect(await claimWhatsAppOrder(visitor.sessionId, user.id)).toBe(true);
+    expect(await ordersOf(user.id)).toMatchObject([{ pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) }]);
   });
 });
 

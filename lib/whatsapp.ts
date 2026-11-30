@@ -16,6 +16,8 @@ export type OrderSummary = {
   zona?: string;
   direccion?: string;
   punto?: string;
+  /** Pickup time label, e.g. "martes 1 de diciembre, 12:00 – 13:00" or "Lo antes posible". */
+  recoger?: string;
   lineas: OrderLine[];
   notas?: string;
 };
@@ -33,7 +35,7 @@ export function buildOrderMessage(order: OrderSummary) {
   const entrega =
     order.metodo === "entrega"
       ? [`Método: Entrega a domicilio`, `Zona: ${order.zona ?? ""}`, `Dirección: ${order.direccion ?? ""}`]
-      : [`Método: Recolección`, `Punto: ${order.punto ?? ""}`];
+      : [`Método: Recolección`, `Punto: ${order.punto ?? ""}`, ...(order.recoger ? [`Recoger: ${order.recoger}`] : [])];
 
   return [
     "Hola Power Meals, quiero hacer un pedido.",

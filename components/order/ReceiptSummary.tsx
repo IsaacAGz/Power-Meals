@@ -32,6 +32,12 @@ export function ReceiptSummary({ receipt }: { receipt: PublicReceipt }) {
             {fulfillment.address && <span className="block font-normal text-muted">{fulfillment.address}</span>}
           </dd>
         </div>
+        {fulfillment.type === "pickup" && (
+          <div>
+            <dt className="text-sm text-muted">Recoger</dt>
+            <dd className="mt-1 text-[15px] font-medium">{fulfillment.pickup}</dd>
+          </div>
+        )}
         {fulfillment.schedule && (
           <div>
             <dt className="text-sm text-muted">{fulfillment.type === "delivery" ? "Días de entrega" : "Horario"}</dt>

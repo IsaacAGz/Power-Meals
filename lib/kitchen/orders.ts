@@ -1,7 +1,8 @@
 import "server-only";
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { styleLabels, type PlateStyle } from "@/lib/catalog/types";
 import { getDb, schema } from "@/lib/db";
+import { formatPickup } from "@/lib/orders/pickup-window";
 import type { KitchenTicket } from "@/packages/print-daemon/src/contract";
 import { emptyKitchenCounts, KITCHEN_STATUSES, type KitchenBoard, type KitchenLine, type KitchenOrder, type KitchenStatus } from "./types";
 
@@ -44,7 +45,12 @@ const orderColumns = {
   pointAddress: schema.pickupPoints.address,
   notes: schema.orders.notes,
   totalCents: schema.orders.totalCents,
+  pickupWindowStart: schema.orders.pickupWindowStart,
+  pickupWindowEnd: schema.orders.pickupWindowEnd,
 };
+
+/** Active orders come in pickup order: the window start, or for an ASAP order the time it was placed. */
+const pickupOrder = sql`coalesce(${schema.orders.pickupWindowStart}, ${schema.orders.createdAt})`;
 
 function selectOrders() {
   return getDb()
@@ -131,7 +137,7 @@ export async function getKitchenBoard(facilityId: string): Promise<KitchenBoard>
       .groupBy(schema.orders.status),
     selectOrders()
       .where(and(facilityFilter, inArray(schema.orders.status, ACTIVE)))
-      .orderBy(asc(schema.orders.createdAt)),
+      .orderBy(asc(pickupOrder), asc(schema.orders.createdAt)),
     selectOrders()
       .where(and(facilityFilter, eq(schema.orders.status, "completed")))
       .orderBy(desc(schema.orders.createdAt))
@@ -159,6 +165,8 @@ export async function getKitchenBoard(facilityId: string): Promise<KitchenBoard>
         ...fulfillmentOf(row),
         notes: row.notes,
         totalCents: row.totalCents,
+        pickupStart: row.pickupWindowStart?.toISOString() ?? null,
+        pickupEnd: row.pickupWindowEnd?.toISOString() ?? null,
         lines: lines.get(row.id) ?? [],
       },
     ];
@@ -201,6 +209,7 @@ export async function getKitchenTicket(orderId: string): Promise<KitchenTicket |
     ...fulfillmentOf(row),
     notes: row.notes,
     totalCents: row.totalCents,
+    pickup: formatPickup({ start: row.pickupWindowStart, end: row.pickupWindowEnd }, "short"),
     lines: lines.get(row.id) ?? [],
   };
 }

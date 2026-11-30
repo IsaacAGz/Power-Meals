@@ -34,6 +34,9 @@ export type KitchenOrder = {
   address: string | null;
   notes: string | null;
   totalCents: number;
+  /** Both null: as soon as possible. */
+  pickupStart: string | null;
+  pickupEnd: string | null;
   lines: KitchenLine[];
 };
 

@@ -1,6 +1,7 @@
 import "server-only";
 import { asc, eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import { formatPickup } from "@/lib/orders/pickup-window";
 import { receiptOrigin, toPublicStatus, type PublicStatus, type ReceiptOrigin } from "@/lib/orders/public-status";
 
 export type { PublicStatus, ReceiptOrigin };
@@ -18,7 +19,14 @@ export type PublicReceipt = {
   customerName: string;
   customerEmail: string;
   ownerUserId: string | null;
-  fulfillment: { type: "delivery" | "pickup"; place: string; address: string | null; schedule: string | null };
+  fulfillment: {
+    type: "delivery" | "pickup";
+    place: string;
+    address: string | null;
+    schedule: string | null;
+    /** "martes 1 de diciembre, 12:00 – 13:00" or "Lo antes posible". */
+    pickup: string;
+  };
   notes: string | null;
   lines: ReceiptLine[];
   totalCents: number;
@@ -58,6 +66,8 @@ export async function getPublicReceipt(ref: string): Promise<PublicReceipt | nul
       pointHours: schema.pickupPoints.hoursLabel,
       notes: schema.orders.notes,
       totalCents: schema.orders.totalCents,
+      pickupWindowStart: schema.orders.pickupWindowStart,
+      pickupWindowEnd: schema.orders.pickupWindowEnd,
       provider: schema.payments.provider,
     })
     .from(schema.orders)
@@ -106,6 +116,7 @@ export async function getPublicReceipt(ref: string): Promise<PublicReceipt | nul
       place: (delivery ? order.zoneName : order.pointName) ?? "",
       address: delivery ? order.deliveryAddress : order.pointAddress,
       schedule: delivery ? order.zoneDays : order.pointHours,
+      pickup: formatPickup({ start: order.pickupWindowStart, end: order.pickupWindowEnd }),
     },
     notes: order.notes,
     lines,

@@ -4,7 +4,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutForm } from "@/components/order/CheckoutForm";
 import { resolveLine } from "@/lib/catalog/pricing";
 import { emptyCartView, toCartView } from "@/lib/cart/view";
+import { kitchenHours } from "@/lib/kitchens";
+import { pickupOptions, type PickupOptions } from "@/lib/orders/pickup-window";
 import { meal, seedCatalog } from "../fixtures/catalog";
+
+// Monday 30 November 2026, 12:10 in Tijuana: Otay is open.
+const NOW = new Date("2026-11-30T20:10:00Z");
+const otayOptions = (plates: number, now = NOW) => pickupOptions(kitchenHours("otay")!, plates, now);
+
+/** Answers /api/pickup-windows with `options` and the order endpoint with `order`. */
+function stubFetch(order: Record<string, unknown>, options: PickupOptions = otayOptions(2)) {
+  const fetchMock = vi.fn((url: string) =>
+    Promise.resolve(Response.json(url.startsWith("/api/pickup-windows") ? options : order)),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+const orderCalls = (fetchMock: ReturnType<typeof stubFetch>) =>
+  fetchMock.mock.calls.filter(([url]) => url === "/api/orders/whatsapp") as unknown as [string, RequestInit][];
+
+async function fillCustomer(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText("Nombre"), "Mariana López");
+  await user.type(screen.getByLabelText("Teléfono"), "664 123 4567");
+  await user.selectOptions(screen.getByLabelText("Punto de recolección"), "otay");
+}
 
 const points = [
   { slug: "otay", name: "Otay", address: "" },
@@ -57,37 +81,78 @@ describe("CheckoutForm", () => {
   it("stores the order, then opens WhatsApp with the written order", async () => {
     const popup = { opener: {}, location: { href: "" }, close: vi.fn() };
     vi.stubGlobal("open", vi.fn().mockReturnValue(popup));
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true, saved: false }));
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = stubFetch({ ok: true, saved: false });
 
     const user = renderForm();
-    await user.type(screen.getByLabelText("Nombre"), "Mariana López");
-    await user.type(screen.getByLabelText("Teléfono"), "664 123 4567");
-    await user.selectOptions(screen.getByLabelText("Punto de recolección"), "otay");
+    await fillCustomer(user);
+    expect(await screen.findByRole("radio", { name: "Lo antes posible" })).toHaveProperty("checked", true);
+    expect(fetchMock).toHaveBeenCalledWith("/api/pickup-windows?punto=otay&platos=2", expect.anything());
     await user.click(submit());
 
-    const [url, init] = fetchMock.mock.calls[0];
+    const [url, init] = orderCalls(fetchMock)[0];
     expect(url).toBe("/api/orders/whatsapp");
-    expect(JSON.parse(init.body)).toMatchObject({ nombre: "Mariana López", metodo: "recoleccion", punto: "otay" });
+    expect(JSON.parse(init.body as string)).toMatchObject({ nombre: "Mariana López", metodo: "recoleccion", punto: "otay", recoger: "asap" });
     expect(popup.opener).toBeNull();
     const text = decodeURIComponent(new URL(popup.location.href).searchParams.get("text") ?? "");
     expect(popup.location.href).toMatch(/^https:\/\/wa\.me\/16196001137/);
-    expect(text).toContain("Punto: Otay");
+    expect(text).toContain("Punto: Otay\nRecoger: Lo antes posible");
     expect(text).toContain("2 x Pollo + arroz + veggies · Regular");
+  });
+
+  it("schedules a day and window and writes it in the message", async () => {
+    const popup = { opener: {}, location: { href: "" }, close: vi.fn() };
+    vi.stubGlobal("open", vi.fn().mockReturnValue(popup));
+    const fetchMock = stubFetch({ ok: true, saved: false });
+
+    const user = renderForm();
+    await fillCustomer(user);
+    await user.click(await screen.findByRole("radio", { name: "Programar" }));
+    // Today's first window is two hours out.
+    expect(screen.getByLabelText("Día")).toHaveProperty("value", "2026-11-30");
+    expect(screen.getByRole("option", { name: "Hoy, lunes 30 de noviembre" })).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Día"), "2026-12-01");
+    await user.selectOptions(screen.getByLabelText("Horario"), "12:00 – 13:00");
+    await user.click(submit());
+
+    expect(JSON.parse(orderCalls(fetchMock)[0][1].body as string).recoger).toBe("2026-12-01T20:00:00.000Z");
+    const text = decodeURIComponent(new URL(popup.location.href).searchParams.get("text") ?? "");
+    expect(text).toContain("Recoger: martes 1 de diciembre, 12:00 – 13:00");
+  });
+
+  it("preselects the first window when ASAP is not allowed, and says why", async () => {
+    stubFetch({ ok: true }, otayOptions(8));
+    const user = renderForm(toCartView([resolveLine(seedCatalog(), meal(), 8)!]));
+    await fillCustomer(user);
+
+    expect(await screen.findByRole("radio", { name: "Lo antes posible" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("radio", { name: "Programar" })).toHaveProperty("checked", true);
+    expect(screen.getByText("Los pedidos de más de 6 platillos se programan con 24 horas de anticipación.")).toBeTruthy();
+    expect(screen.getByLabelText("Día")).toHaveProperty("value", "2026-12-01");
+    expect(screen.getByLabelText("Horario")).toHaveProperty("value", "2026-12-01T21:00:00.000Z");
+  });
+
+  it("sends orders over 30 plates to WhatsApp instead", async () => {
+    stubFetch({ ok: true }, otayOptions(31));
+    const user = renderForm(toCartView([resolveLine(seedCatalog(), meal(), 20)!, resolveLine(seedCatalog(), meal({ base: "camote" }), 11)!]));
+    await fillCustomer(user);
+
+    expect(await screen.findByText(/Para pedidos de más de 30 platillos/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Escríbenos por WhatsApp" })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Lo antes posible" })).toBeNull();
   });
 
   it("closes the blank tab and shows the server's field errors", async () => {
     const popup = { opener: {}, location: { href: "" }, close: vi.fn() };
     vi.stubGlobal("open", vi.fn().mockReturnValue(popup));
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ok: false, errors: { punto: "Elige un punto disponible." } })));
+    stubFetch({ ok: false, errors: { punto: "Elige un punto disponible.", recoger: "Ese horario ya no está disponible. Elige otro." } });
 
     const user = renderForm();
-    await user.type(screen.getByLabelText("Nombre"), "Mariana López");
-    await user.type(screen.getByLabelText("Teléfono"), "664 123 4567");
-    await user.selectOptions(screen.getByLabelText("Punto de recolección"), "otay");
+    await fillCustomer(user);
+    await screen.findByRole("radio", { name: "Lo antes posible" });
     await user.click(submit());
 
     expect(popup.close).toHaveBeenCalled();
     expect(await screen.findByText("Elige un punto disponible.")).toBeTruthy();
+    expect(screen.getByText("Ese horario ya no está disponible. Elige otro.")).toBeTruthy();
   });
 });

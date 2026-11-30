@@ -9,7 +9,12 @@ import { addToCart, createUser, pickupBody, signIn } from "./factory";
 
 /** A placed WhatsApp order (ordered_whatsapp), built the way POST /api/orders/whatsapp builds one. */
 export async function placeWhatsAppOrder(
-  options: { punto?: string; email?: string; owner?: CartOwner & { userId: string } } = {},
+  options: {
+    punto?: string;
+    email?: string;
+    owner?: CartOwner & { userId: string };
+    pickupWindow?: { start: Date; end: Date } | null;
+  } = {},
 ) {
   const owner = options.owner ?? (await signIn((await createUser()).id));
   if ((await getPricedCart(owner)).length === 0) await addToCart(owner, meal(), 2);
@@ -19,7 +24,9 @@ export async function placeWhatsAppOrder(
   const order = await createWhatsAppOrder({
     userId: owner.userId,
     customer: { name: input.nombre, email: options.email ?? "mariana@example.com", phone: input.telefono },
-    ...target,
+    fulfillment: target.fulfillment,
+    kitchenFacilityId: target.kitchenFacilityId,
+    pickupWindow: options.pickupWindow ?? null,
     notes: null,
     lines: await getPricedCart(owner),
   });

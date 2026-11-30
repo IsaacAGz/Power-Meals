@@ -20,6 +20,7 @@ const sample: KitchenTicket = {
   fulfillment: "pickup",
   place: "Punto de prueba",
   address: "Paseo de los Héroes, Zona Río",
+  pickup: "mar 1 dic, 12:00 – 13:00",
   notes: "Ticket de prueba: acentos á é í ó ú ñ ¿ ¡",
   totalCents: 13900,
   lines: [
