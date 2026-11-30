@@ -446,6 +446,7 @@ Create one check per row and put its ping URL in the matching `.env` (the kitche
 |---|---|---|---|
 | Notify retry timer | `HEARTBEAT_NOTIFY_URL` | 1 min | 5 min |
 | Dispatch retry timer | `HEARTBEAT_DISPATCH_URL` | 1 min | 5 min |
+| Unpaid-order expiry timer | `HEARTBEAT_EXPIRE_URL` | 5 min | 10 min |
 | Watchdog | `HEARTBEAT_WATCHDOG_URL` | 5 min | 10 min |
 | Nightly database backup ([section 11](#11-backups)) | `HEARTBEAT_BACKUP_URL` | 1 day | 2 h |
 | One per kitchen printer | `HEARTBEAT_URL` (print daemon) | 1 min | 5 min |
@@ -460,7 +461,8 @@ Runs every 5 minutes and logs one `alert.<check>` line per problem, with the ord
 |---|---|
 | `notify.failed`, `dispatch.failed` | A paid-order message or kitchen ticket gave up after 60 attempts (last 24 h) |
 | `notify.stuck`, `dispatch.stuck` | Still pending after `WATCHDOG_NOTIFY_STALE_MINUTES` (15) / `WATCHDOG_DISPATCH_STALE_MINUTES` (5) |
-| `orders.paid_not_started` | Paid for more than `WATCHDOG_PAID_STALE_MINUTES` (60) and not yet `preparing` |
+| `orders.paid_not_started` | Paid for more than `WATCHDOG_PAID_STALE_MINUTES` (60) and not yet `preparing`; a scheduled order only from 30 minutes before its window |
+| `orders.unpaid_overdue` | An unpaid WhatsApp order 20 minutes past its payment deadline: the expiry timer is not running |
 | `openpay.amount_mismatch` | A card charge did not match the order total (last 24 h) |
 | `redis.memory_high` | Redis is above 90 % of `maxmemory` and will start evicting sessions and carts |
 
@@ -469,6 +471,17 @@ sudo cp deploy/systemd/power-meals-watchdog.service deploy/systemd/power-meals-w
 sudo systemctl daemon-reload
 sudo systemctl enable --now power-meals-watchdog.timer
 sudo -u powermeals npm run ops:watchdog   # one run by hand
+```
+
+### Unpaid-order expiry
+
+An unpaid WhatsApp order holds plates in its pickup window until its payment is due: 2 hours after it was sent, or 1 hour before its window starts if that is earlier. This timer cancels those orders every 5 minutes so they leave the kitchen board (staff can also press "Cancelar" on the card).
+
+```bash
+sudo cp deploy/systemd/power-meals-expire.service deploy/systemd/power-meals-expire.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now power-meals-expire.timer
+sudo -u powermeals npm run orders:expire   # one run by hand
 ```
 
 ### CloudWatch Logs and host metrics
@@ -666,12 +679,12 @@ rm /var/tmp/restore.dump
 **Replace the live database.** Orders placed after the dump are lost, so take the newest dump. If PostgreSQL itself is still up, take a fresh dump first with `sudo systemctl start power-meals-backup.service`. Stop everything that writes, keep the broken database under another name, then restore:
 
 ```bash
-sudo systemctl stop power-meals power-meals-notify.timer power-meals-dispatch.timer power-meals-watchdog.timer power-meals-backup.timer
+sudo systemctl stop power-meals power-meals-notify.timer power-meals-dispatch.timer power-meals-expire.timer power-meals-watchdog.timer power-meals-backup.timer
 sudo -u postgres psql -c "alter database powermeals rename to powermeals_broken_$(date +%Y%m%d)"
 sudo -u postgres createdb -O powermeals powermeals
 sudo -u postgres pg_restore --dbname=powermeals --no-owner --role=powermeals --exit-on-error /var/tmp/restore.dump
 cd /srv/power-meals/current && sudo -u powermeals npm run db:migrate   # no-op unless the dump predates a migration
-sudo systemctl start power-meals power-meals-notify.timer power-meals-dispatch.timer power-meals-watchdog.timer power-meals-backup.timer
+sudo systemctl start power-meals power-meals-notify.timer power-meals-dispatch.timer power-meals-expire.timer power-meals-watchdog.timer power-meals-backup.timer
 curl -s http://127.0.0.1:3000/api/health
 ```
 

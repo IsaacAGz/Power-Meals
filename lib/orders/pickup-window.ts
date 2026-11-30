@@ -16,6 +16,8 @@ export const PICKUP_RULES = {
   /** Windows are offered from today through this many days after today. */
   daysAhead: 7,
   windowMinutes: 60,
+  /** Plates one kitchen takes per window, counting ASAP orders against the window they were sent in. */
+  windowCapacity: 30,
 } as const;
 
 export const ASAP = "asap";
@@ -26,6 +28,8 @@ export type PickupOptions = {
   plates: number;
   /** Lo antes posible is allowed right now. */
   asap: boolean;
+  /** Lo antes posible would be allowed, but the current window has no room for this order. */
+  asapFull: boolean;
   windows: PickupWindow[];
   /** More than PICKUP_RULES.maxPlates: no option, contact by WhatsApp. */
   tooLarge: boolean;
@@ -97,11 +101,36 @@ export function isKitchenOpen(hours: WeekHours, now: Date): boolean {
   return !!today && local.minutes >= toMinutes(today.open) && local.minutes < toMinutes(today.close);
 }
 
-/** What a customer may choose for an order of `plates` at this kitchen, at `now`. */
-export function pickupOptions(hours: WeekHours, plates: number, now: Date): PickupOptions {
+/** The window containing that instant, or null outside the kitchen's hours. ASAP orders count against it. */
+export function windowAt(hours: WeekHours, at: Date): PickupWindow | null {
+  const local = localParts(at);
+  const date = addDays(local, 0);
+  const day = hours[date.weekday];
+  if (!day) return null;
+  const open = toMinutes(day.open);
+  const close = toMinutes(day.close);
+  if (local.minutes < open || local.minutes >= close) return null;
+  const minutes = open + Math.floor((local.minutes - open) / PICKUP_RULES.windowMinutes) * PICKUP_RULES.windowMinutes;
+  return {
+    start: tijuanaInstant(date, minutes).toISOString(),
+    end: tijuanaInstant(date, Math.min(minutes + PICKUP_RULES.windowMinutes, close)).toISOString(),
+  };
+}
+
+/** Plates already taken, by window start (ISO). Windows not listed are empty. */
+export type BookedPlates = Record<string, number>;
+
+/**
+ * What a customer may choose for an order of `plates` at this kitchen, at `now`. Windows (and ASAP's current
+ * window) without room for the order under `booked` are left out.
+ */
+export function pickupOptions(hours: WeekHours, plates: number, now: Date, booked: BookedPlates = {}): PickupOptions {
   const today = localParts(now);
   const days = { today: dayKey(today), tomorrow: dayKey(addDays(today, 1)) };
-  if (plates > PICKUP_RULES.maxPlates) return { plates, asap: false, windows: [], tooLarge: true, ...days };
+  if (plates > PICKUP_RULES.maxPlates) {
+    return { plates, asap: false, asapFull: false, windows: [], tooLarge: true, ...days };
+  }
+  const fits = (start: string) => (booked[start] ?? 0) + plates <= PICKUP_RULES.windowCapacity;
 
   const small = plates <= PICKUP_RULES.smallOrderMaxPlates;
   const notice = small ? PICKUP_RULES.smallNoticeMinutes : PICKUP_RULES.largeNoticeMinutes;
@@ -115,13 +144,15 @@ export function pickupOptions(hours: WeekHours, plates: number, now: Date): Pick
     const close = toMinutes(day.close);
     for (let minutes = toMinutes(day.open); minutes < close; minutes += PICKUP_RULES.windowMinutes) {
       const start = tijuanaInstant(date, minutes);
-      if (start.getTime() < earliest) continue;
+      if (start.getTime() < earliest || !fits(start.toISOString())) continue;
       const end = tijuanaInstant(date, Math.min(minutes + PICKUP_RULES.windowMinutes, close));
       windows.push({ start: start.toISOString(), end: end.toISOString() });
     }
   }
 
-  return { plates, asap: small && isKitchenOpen(hours, now), windows, tooLarge: false, ...days };
+  const current = small ? windowAt(hours, now) : null;
+  const asapFull = !!current && !fits(current.start);
+  return { plates, asap: !!current && !asapFull, asapFull, windows, tooLarge: false, ...days };
 }
 
 /** The option to preselect: ASAP when allowed, otherwise the first window. */
@@ -139,6 +170,15 @@ export function readPickupChoice(value: unknown): string {
   return Number.isNaN(time) ? "" : new Date(time).toISOString();
 }
 
+/** Why Lo antes posible is not offered, ending with what to do. */
+export function asapUnavailable(options: PickupOptions): string {
+  if (options.plates > PICKUP_RULES.smallOrderMaxPlates) {
+    return `Los pedidos de más de ${PICKUP_RULES.smallOrderMaxPlates} platillos se programan con 24 horas de anticipación. Elige un horario.`;
+  }
+  if (options.asapFull) return "La cocina tiene muchos pedidos en esta hora. Elige un horario.";
+  return "La cocina está cerrada en este momento. Elige un horario.";
+}
+
 export const TOO_LARGE_MESSAGE = `Para pedidos de más de ${PICKUP_RULES.maxPlates} platillos, escríbenos por WhatsApp y lo organizamos contigo.`;
 
 /** Checks a choice against the options built for this order. */
@@ -146,13 +186,7 @@ export function checkPickup(options: PickupOptions, choice: string): PickupCheck
   if (options.tooLarge) return { ok: false, message: TOO_LARGE_MESSAGE };
   if (choice === ASAP) {
     if (options.asap) return { ok: true, window: null };
-    return {
-      ok: false,
-      message:
-        options.plates > PICKUP_RULES.smallOrderMaxPlates
-          ? `Los pedidos de más de ${PICKUP_RULES.smallOrderMaxPlates} platillos se programan con 24 horas de anticipación. Elige un horario.`
-          : "La cocina está cerrada en este momento. Elige un horario.",
-    };
+    return { ok: false, message: asapUnavailable(options) };
   }
   const window = options.windows.find((row) => row.start === choice);
   if (!window) return { ok: false, message: "Ese horario ya no está disponible. Elige otro." };

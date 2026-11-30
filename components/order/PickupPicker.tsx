@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { WarningCircle, WhatsappLogo } from "@phosphor-icons/react";
 import {
+  asapUnavailable,
   ASAP,
   defaultPickup,
   formatPickupDay,
@@ -116,11 +117,7 @@ function PickupChoice({
   const day = scheduled && value ? pickupDayKey(value) : (days[0] ?? "");
   const dayWindows = options.windows.filter((window) => pickupDayKey(window.start) === day);
 
-  const asapHint = options.asap
-    ? "La cocina lo prepara en cuanto confirmemos tu pago."
-    : options.plates > PICKUP_RULES.smallOrderMaxPlates
-      ? `Los pedidos de más de ${PICKUP_RULES.smallOrderMaxPlates} platillos se programan con 24 horas de anticipación.`
-      : "La cocina está cerrada en este momento. Elige un horario.";
+  const asapHint = options.asap ? "La cocina lo prepara en cuanto confirmemos tu pago." : asapUnavailable(options);
 
   return (
     <>

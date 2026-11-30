@@ -13,12 +13,16 @@ import { guestOrdersKey, whatsAppOrderKey } from "@/lib/cart/keys";
 import { getDb, schema } from "@/lib/db";
 import type { KitchenBoard } from "@/lib/kitchen/types";
 import { kitchenHours } from "@/lib/kitchens";
-import { pickupOptions, type PickupOptions } from "@/lib/orders/pickup-window";
+import { cancelUnpaidOrder } from "@/lib/orders/cancel";
+import { readCheckoutInput } from "@/lib/orders/checkout-input";
+import { createWhatsAppOrder, PickupUnavailableError } from "@/lib/orders/create";
+import { resolveFulfillment } from "@/lib/orders/fulfillment";
+import { pickupDayKey, pickupOptions, type PickupOptions, type PickupWindow } from "@/lib/orders/pickup-window";
 import { getRedis } from "@/lib/redis";
 import { meal } from "../fixtures/catalog";
 import { KITCHENS_OPEN, pinClock } from "../helpers/clock";
 import { sessionCookie } from "../helpers/cookies";
-import { addToCart, createUser, guest, json, pickupBody, post, signIn } from "../helpers/factory";
+import { addToCart, createUser, facilityId, guest, json, pickupBody, post, signIn } from "../helpers/factory";
 import { placeWhatsAppOrder } from "../helpers/orders";
 
 describe("/api/cart", () => {
@@ -190,6 +194,102 @@ describe("pickup windows", () => {
     expect(await getDb().select().from(schema.orders)).toMatchObject([
       { userId: null, pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) },
     ]);
+  });
+});
+
+describe("window capacity (30 plates per kitchen and window)", () => {
+  beforeEach(() => pinClock());
+
+  const optionsFor = async (platos: number) =>
+    json<PickupOptions>(await pickupWindows(new NextRequest(`http://localhost:3000/api/pickup-windows?punto=otay&platos=${platos}`)));
+  const starts = (options: PickupOptions) => options.windows.map((window) => window.start);
+
+  /** Orders at Otay in `window` (null: ASAP), placed without the capacity check, 20 plates at most each. */
+  async function book(plates: number, window: PickupWindow | null) {
+    const orders = [];
+    for (let left = plates; left > 0; left -= 20) {
+      const pickupWindow = window && { start: new Date(window.start), end: new Date(window.end) };
+      orders.push(await placeWhatsAppOrder({ plates: Math.min(20, left), pickupWindow }));
+    }
+    return orders;
+  }
+
+  it("hides a full window, refuses an order for it, and frees it when an order is cancelled", async () => {
+    const window = (await optionsFor(1)).windows[0];
+    const [, nine] = await book(29, window);
+    expect(starts(await optionsFor(1))).toContain(window.start);
+    expect(starts(await optionsFor(2))).not.toContain(window.start);
+
+    const user = await createUser();
+    await addToCart(await signIn(user.id), meal(), 2);
+    const refused = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start })));
+    expect(refused.status).toBe(400);
+    expect(await json(refused)).toEqual({ ok: false, errors: { recoger: "Ese horario ya no está disponible. Elige otro." } });
+
+    const staff = await createUser({ staffAt: "otay", email: "cocina@powermeals.test" });
+    expect(await cancelUnpaidOrder(await facilityId("otay"), staff.id, nine.id)).toEqual({ ok: true });
+    expect(starts(await optionsFor(6))).toContain(window.start);
+    expect((await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start })))).status).toBe(200);
+  });
+
+  it("stops counting an unpaid order once its payment is due, but keeps counting paid ones", async () => {
+    const tomorrow = (await optionsFor(1)).windows.find((window) => pickupDayKey(window.start) === "2026-12-01")!;
+    const paid = await book(25, tomorrow);
+    const [unpaid] = await book(5, tomorrow);
+    for (const order of paid) {
+      await getDb().update(schema.orders).set({ status: "paid", paidAt: new Date() }).where(eq(schema.orders.id, order.id));
+    }
+    expect(await getDb().select({ due: schema.orders.paymentDueAt }).from(schema.orders).where(eq(schema.orders.id, unpaid.id))).toEqual([
+      { due: new Date(KITCHENS_OPEN.getTime() + 2 * 60 * 60_000) },
+    ]);
+    expect(starts(await optionsFor(1))).not.toContain(tomorrow.start);
+
+    pinClock(new Date(KITCHENS_OPEN.getTime() + 2 * 60 * 60_000 + 60_000));
+    expect(starts(await optionsFor(5))).toContain(tomorrow.start);
+    expect(starts(await optionsFor(6))).not.toContain(tomorrow.start);
+  });
+
+  it("counts ASAP orders against the window they were sent in", async () => {
+    await book(29, null);
+    expect(await optionsFor(1)).toMatchObject({ asap: true, asapFull: false });
+    expect(await optionsFor(2)).toMatchObject({ asap: false, asapFull: true });
+
+    const user = await createUser();
+    await addToCart(await signIn(user.id), meal(), 2);
+    const refused = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: "asap" })));
+    expect(await json(refused)).toEqual({
+      ok: false,
+      errors: { recoger: "La cocina tiene muchos pedidos en esta hora. Elige un horario." },
+    });
+
+    // An hour later the next window has started and is empty.
+    pinClock(new Date(KITCHENS_OPEN.getTime() + 60 * 60_000));
+    expect(await optionsFor(2)).toMatchObject({ asap: true });
+  });
+
+  it("gives a window's last plates to one of two orders placed at the same moment", async () => {
+    const window = (await optionsFor(1)).windows[0];
+    await book(26, window);
+
+    const target = (await resolveFulfillment(readCheckoutInput(pickupBody())))!;
+    const place = async () => {
+      const owner = await signIn((await createUser()).id);
+      await addToCart(owner, meal(), 3);
+      const lines = await getPricedCart(owner);
+      return createWhatsAppOrder({
+        userId: owner.userId,
+        customer: { name: "Mariana", email: "", phone: "6641234567" },
+        fulfillment: target.fulfillment,
+        kitchenFacilityId: target.kitchenFacilityId,
+        notes: null,
+        lines,
+        pickup: { choice: window.start, kitchenSlug: "otay" },
+      });
+    };
+    const results = await Promise.allSettled([place(), place()]);
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const rejected = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+    expect(rejected.reason).toBeInstanceOf(PickupUnavailableError);
   });
 });
 

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { CircleNotch } from "@phosphor-icons/react";
 import { formatCents } from "@/lib/format";
 import { formatPickup } from "@/lib/orders/pickup-window";
-import { advanceKitchenOrder } from "@/lib/kitchen/actions";
+import { advanceKitchenOrder, cancelKitchenOrder } from "@/lib/kitchen/actions";
 import {
   emptyKitchenCounts,
   KITCHEN_STATUSES,
@@ -14,13 +14,21 @@ import {
   type KitchenOrder,
   type KitchenStatus,
 } from "@/lib/kitchen/types";
-import { buttonDark, buttonPrimary } from "@/lib/ui";
+import { buttonDark, buttonPrimary, buttonSecondary } from "@/lib/ui";
 
 const POLL_MS = 10_000;
 
 const timeFormat = new Intl.DateTimeFormat("es-MX", {
   dateStyle: "medium",
   timeStyle: "short",
+  timeZone: "America/Tijuana",
+});
+
+const dueFormat = new Intl.DateTimeFormat("es-MX", {
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
   timeZone: "America/Tijuana",
 });
 
@@ -123,6 +131,32 @@ export function KitchenBoard({ initial }: { initial: KitchenBoard }) {
     setPendingId(null);
   }
 
+  async function cancel(order: KitchenOrder) {
+    if (pendingId) return;
+    const previous = board;
+    pendingRef.current = order.id;
+    setPendingId(order.id);
+    setError("");
+    setBoard((current) => ({
+      ...current,
+      counts: { ...current.counts, [order.status]: Math.max(0, current.counts[order.status] - 1) },
+      orders: current.orders.filter((row) => row.id !== order.id),
+    }));
+
+    try {
+      const result = await cancelKitchenOrder(order.id);
+      if (!result.ok) {
+        setBoard(previous);
+        setError(result.message);
+      }
+    } catch {
+      setBoard(previous);
+      setError("No pudimos cancelar el pedido. Intenta de nuevo.");
+    }
+    pendingRef.current = null;
+    setPendingId(null);
+  }
+
   const visible = board.orders.filter((order) => order.status === filter);
   const counts = board.counts ?? emptyKitchenCounts();
 
@@ -171,6 +205,7 @@ export function KitchenBoard({ initial }: { initial: KitchenBoard }) {
               fresh={freshIds.includes(order.id)}
               pending={pendingId === order.id}
               onAdvance={() => void advance(order)}
+              onCancel={() => void cancel(order)}
             />
           ))}
         </ul>
@@ -184,14 +219,17 @@ function OrderCard({
   fresh,
   pending,
   onAdvance,
+  onCancel,
 }: {
   order: KitchenOrder;
   fresh: boolean;
   pending: boolean;
   onAdvance: () => void;
+  onCancel: () => void;
 }) {
   const step = nextKitchenStep[order.status];
   const unpaid = order.status === "ordered_whatsapp";
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
 
   return (
     <li className="rounded-frame border border-line-strong bg-paper p-5 sm:p-6">
@@ -218,6 +256,9 @@ function OrderCard({
         <p className="font-semibold">
           Recoger: {formatPickup({ start: order.pickupStart, end: order.pickupEnd }, "short")}
         </p>
+        {order.paymentDueAt && (
+          <p className="text-muted">Se cancela sin pago: {dueFormat.format(new Date(order.paymentDueAt))}</p>
+        )}
         <p>
           {order.fulfillment === "delivery" ? "Entrega" : "Recolección"}
           {order.place ? ` · ${order.place}` : ""}
@@ -250,16 +291,44 @@ function OrderCard({
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <p className="font-mono text-lg tabular-nums">{formatCents(order.totalCents)}</p>
-        {step && (
-          <button
-            type="button"
-            onClick={onAdvance}
-            disabled={pending}
-            className={`${unpaid ? buttonPrimary : buttonDark} h-14 px-6 text-base`}
-          >
-            {pending && <CircleNotch weight="bold" className="size-5 motion-safe:animate-spin" aria-hidden />}
-            {step.label}
-          </button>
+        {unpaid && confirmingCancel ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="w-full text-[15px] font-semibold">¿Cancelar el pedido #{order.orderNumber}?</p>
+            <button
+              type="button"
+              onClick={() => setConfirmingCancel(false)}
+              className={`${buttonSecondary} h-14 px-6 text-base`}
+            >
+              No
+            </button>
+            <button type="button" onClick={onCancel} disabled={pending} className={`${buttonDark} h-14 px-6 text-base`}>
+              Sí, cancelar
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            {unpaid && (
+              <button
+                type="button"
+                onClick={() => setConfirmingCancel(true)}
+                disabled={pending}
+                className={`${buttonSecondary} h-14 px-6 text-base`}
+              >
+                Cancelar
+              </button>
+            )}
+            {step && (
+              <button
+                type="button"
+                onClick={onAdvance}
+                disabled={pending}
+                className={`${unpaid ? buttonPrimary : buttonDark} h-14 px-6 text-base`}
+              >
+                {pending && <CircleNotch weight="bold" className="size-5 motion-safe:animate-spin" aria-hidden />}
+                {step.label}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </li>

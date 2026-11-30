@@ -3,6 +3,8 @@ import { eq } from "drizzle-orm";
 import { clearUserCart } from "@/lib/cart";
 import type { ResolvedLine, ResolvedMeal } from "@/lib/catalog/pricing";
 import { getDb, schema, type Database } from "@/lib/db";
+import { lockKitchen, paymentDueAt } from "./capacity";
+import { checkOrderPickup } from "./pickup";
 import { generatePublicOrderRef } from "./ref";
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -14,9 +16,24 @@ export type PendingOrderInput = {
   kitchenFacilityId: string;
   notes: string | null;
   lines: ResolvedLine[];
-  /** null or absent: as soon as possible. */
+  /**
+   * The customer's pickup choice ("asap" or a window start), checked against the kitchen's hours and capacity under
+   * the kitchen's lock, so the last plates of a window go to one order. Refused with PickupUnavailableError.
+   */
+  pickup?: { choice: string; kitchenSlug: string };
+  /** Stored as given, without checks (a window the customer already saw accepted). Ignored when `pickup` is set. */
   pickupWindow?: { start: Date; end: Date } | null;
+  /** When the order is placed; tests pin it. */
+  now?: Date;
 };
+
+/** The pickup choice was valid when the checkout showed it, but not any more (usually: the window filled up). */
+export class PickupUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PickupUnavailableError";
+  }
+}
 
 const composition = (meal: ResolvedMeal) => ({
   proteinId: meal.protein.id,
@@ -70,6 +87,16 @@ async function insertOrderLines(tx: Tx, orderId: string, lines: ResolvedLine[]) 
 }
 
 async function insertOrder(tx: Tx, input: PendingOrderInput, status: "pending_payment" | "ordered_whatsapp") {
+  const now = input.now ?? new Date();
+  let window = input.pickupWindow ?? null;
+  if (input.pickup) {
+    await lockKitchen(tx, input.kitchenFacilityId);
+    const kitchen = { kitchenSlug: input.pickup.kitchenSlug, kitchenFacilityId: input.kitchenFacilityId };
+    const check = await checkOrderPickup(kitchen, input.lines, input.pickup.choice, now, tx);
+    if (!check.ok) throw new PickupUnavailableError(check.message);
+    window = check.window;
+  }
+
   const totalCents = input.lines.reduce((sum, line) => sum + line.lineTotalCents, 0);
   const publicOrderRef = generatePublicOrderRef();
   const [order] = await tx
@@ -89,8 +116,10 @@ async function insertOrder(tx: Tx, input: PendingOrderInput, status: "pending_pa
       subtotalCents: totalCents,
       totalCents,
       notes: input.notes,
-      pickupWindowStart: input.pickupWindow?.start ?? null,
-      pickupWindowEnd: input.pickupWindow?.end ?? null,
+      pickupWindowStart: window?.start ?? null,
+      pickupWindowEnd: window?.end ?? null,
+      paymentDueAt: paymentDueAt(now, window),
+      createdAt: now,
     })
     .returning({ id: schema.orders.id, orderNumber: schema.orders.orderNumber });
 

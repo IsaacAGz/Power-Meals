@@ -14,10 +14,12 @@ export async function placeWhatsAppOrder(
     email?: string;
     owner?: CartOwner & { userId: string };
     pickupWindow?: { start: Date; end: Date } | null;
+    /** Plates in the cart when it is empty (default 2). */
+    plates?: number;
   } = {},
 ) {
   const owner = options.owner ?? (await signIn((await createUser()).id));
-  if ((await getPricedCart(owner)).length === 0) await addToCart(owner, meal(), 2);
+  if ((await getPricedCart(owner)).length === 0) await addToCart(owner, meal(), options.plates ?? 2);
   const input = readCheckoutInput(pickupBody({ punto: options.punto ?? "otay" }));
   const target = await resolveFulfillment(input);
   if (!target) throw new Error(`Pickup point ${input.punto} did not resolve`);

@@ -50,9 +50,16 @@ export async function runWatchdogChecks(): Promise<WatchdogAlert[]> {
       `select order_id from kitchen_dispatches where status = 'pending' and created_at < now() - make_interval(mins => $1)`,
       [dispatchStale],
     ),
+    // A scheduled order paid days ahead waits for its window: it is late only from 30 minutes before the window.
     "orders.paid_not_started": countOrders(
-      `select id as order_id from orders where status = 'paid' and paid_at < now() - make_interval(mins => $1)`,
+      `select id as order_id from orders
+        where status = 'paid' and paid_at < now() - make_interval(mins => $1)
+          and (pickup_window_start is null or pickup_window_start < now() + interval '30 minutes')`,
       [paidStale],
+    ),
+    // The expire timer cancels these within 5 minutes; still here means it is not running.
+    "orders.unpaid_overdue": countOrders(
+      `select id as order_id from orders where status = 'ordered_whatsapp' and payment_due_at < now() - interval '20 minutes'`,
     ),
     "openpay.amount_mismatch": countOrders(
       `select order_id from openpay_webhook_events

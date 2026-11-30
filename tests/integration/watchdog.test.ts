@@ -66,6 +66,30 @@ describe("runWatchdogChecks", () => {
     ]);
   });
 
+  it("waits for a scheduled paid order's window before calling it late", async () => {
+    const soon = await placeWhatsAppOrder({ pickupWindow: { start: minutesAgo(-20), end: minutesAgo(-80) } });
+    const nextWeek = await placeWhatsAppOrder({ pickupWindow: { start: minutesAgo(-7 * 24 * 60), end: minutesAgo(-7 * 24 * 60 - 60) } });
+    for (const order of [soon, nextWeek]) {
+      await getDb()
+        .update(schema.orders)
+        .set({ status: "paid", paidAt: sql`now() - interval '2 hours'` })
+        .where(eq(schema.orders.id, order.id));
+    }
+    expect(await runWatchdogChecks()).toEqual([
+      { check: "orders.paid_not_started", count: 1, orderNumbers: [soon.orderNumber] },
+    ]);
+  });
+
+  it("reports unpaid orders the expiry timer should have cancelled", async () => {
+    const overdue = await placeWhatsAppOrder();
+    const recent = await placeWhatsAppOrder();
+    await getDb().update(schema.orders).set({ paymentDueAt: minutesAgo(30) }).where(eq(schema.orders.id, overdue.id));
+    await getDb().update(schema.orders).set({ paymentDueAt: minutesAgo(5) }).where(eq(schema.orders.id, recent.id));
+    expect(await runWatchdogChecks()).toEqual([
+      { check: "orders.unpaid_overdue", count: 1, orderNumbers: [overdue.orderNumber] },
+    ]);
+  });
+
   it("reports Openpay amount mismatches from the last day only", async () => {
     const recent = await placeWhatsAppOrder();
     const old = await placeWhatsAppOrder();

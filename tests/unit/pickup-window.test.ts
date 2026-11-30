@@ -11,7 +11,9 @@ import {
   readPickupChoice,
   tijuanaInstant,
   TOO_LARGE_MESSAGE,
+  windowAt,
 } from "@/lib/orders/pickup-window";
+import { paymentDueAt } from "@/lib/orders/capacity";
 
 const hoursOf = (slug: string) => kitchenLocations.find((kitchen) => kitchen.slug === slug)!.hours;
 // Otay: Monday–Saturday 11:00–18:30, closed Sunday. Plaza Río: every day 10:00–20:00.
@@ -74,6 +76,7 @@ describe("pickupOptions", () => {
     expect(pickupOptions(otay, 31, mondayNoon)).toEqual({
       plates: 31,
       asap: false,
+      asapFull: false,
       windows: [],
       tooLarge: true,
       today: "2026-11-30",
@@ -148,5 +151,51 @@ describe("formatPickup", () => {
   it("says Lo antes posible without a window", () => {
     expect(formatPickup(null)).toBe("Lo antes posible");
     expect(formatPickup({ start: null, end: null })).toBe("Lo antes posible");
+  });
+});
+
+describe("window capacity", () => {
+  const noon = tj("2026-11-30T12:00");
+  const three = tj("2026-11-30T15:00");
+
+  it("finds the window an instant falls in, aligned to opening time", () => {
+    expect(windowAt(otay, mondayNoon)).toEqual({ start: noon, end: tj("2026-11-30T13:00") });
+    expect(windowAt(otay, new Date(tj("2026-11-30T18:10")))).toEqual({
+      start: tj("2026-11-30T18:00"),
+      end: tj("2026-11-30T18:30"),
+    });
+    expect(windowAt(otay, new Date(tj("2026-11-30T10:59")))).toBeNull();
+    expect(windowAt(otay, new Date(tj("2026-12-06T12:00")))).toBeNull(); // Sunday
+  });
+
+  it("leaves out a window without room for the order", () => {
+    const booked = { [three]: 25 };
+    expect(pickupOptions(otay, 5, mondayNoon, booked).windows.map((w) => w.start)).toContain(three);
+    expect(pickupOptions(otay, 6, mondayNoon, booked).windows.map((w) => w.start)).not.toContain(three);
+    expect(checkPickup(pickupOptions(otay, 6, mondayNoon, booked), three)).toEqual({
+      ok: false,
+      message: "Ese horario ya no está disponible. Elige otro.",
+    });
+  });
+
+  it("refuses ASAP when the current window is full, and says so", () => {
+    const options = pickupOptions(otay, 2, mondayNoon, { [noon]: 29 });
+    expect(options).toMatchObject({ asap: false, asapFull: true });
+    expect(defaultPickup(options)).toBe(options.windows[0].start);
+    expect(checkPickup(options, ASAP)).toEqual({
+      ok: false,
+      message: "La cocina tiene muchos pedidos en esta hora. Elige un horario.",
+    });
+    expect(pickupOptions(otay, 1, mondayNoon, { [noon]: 29 })).toMatchObject({ asap: true, asapFull: false });
+  });
+});
+
+describe("paymentDueAt", () => {
+  const sent = new Date("2026-11-30T20:10:00Z");
+
+  it("is 2 hours after sending, or 1 hour before the window if that is earlier", () => {
+    expect(paymentDueAt(sent, null)).toEqual(new Date("2026-11-30T22:10:00Z"));
+    expect(paymentDueAt(sent, { start: new Date("2026-11-30T23:00:00Z") })).toEqual(new Date("2026-11-30T22:00:00Z"));
+    expect(paymentDueAt(sent, { start: new Date("2026-12-01T20:00:00Z") })).toEqual(new Date("2026-11-30T22:10:00Z"));
   });
 });

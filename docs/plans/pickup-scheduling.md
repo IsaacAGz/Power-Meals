@@ -27,7 +27,7 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 - Kitchen board shows the pickup time and sorts by it; the printed ticket gets an optional `pickup` line; `/historial` and the receipt show it.
 - Owner task: submit the phase 4 WhatsApp template to Meta.
 
-### Phase 2 — guest orders saved when sent (built on branch `guest-orders`)
+### Phase 2 — guest orders saved when sent (built on branch `guest-orders`, not merged)
 - Guest WhatsApp orders are inserted as `ordered_whatsapp` (unpaid) on send; cart cleared.
 - Turnstile on the guest send; 3 guest orders per hour per IP and per phone.
 - Message starts with "Pedido #123"; after sending, the page shows the number and the receipt link.
@@ -35,11 +35,13 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 - The old snapshot-claim path stays one release for orders sent just before the deploy.
 - e2e uses Turnstile test keys; the smoke suite hands the guest order form to a person and uses a `smoke.` email.
 
-### Phase 3 — capacity and releasing unpaid orders
+### Phase 3 — capacity and releasing unpaid orders (built on branch `capacity`, on top of `guest-orders`)
 - 30 plates per kitchen window; full windows hidden; per-kitchen advisory lock and recount in the order transaction.
 - `orders.payment_due_at` = earlier of sent + 2 h and window start − 1 h. Unpaid orders past it stop counting.
 - "Cancelar" on unpaid kitchen cards; `power-meals-expire` timer cancels overdue unpaid orders.
-- Owner task: install the timer on the server.
+- Owner task: install the timer on the server (docs/ec2-setup.md, "Unpaid-order expiry") and, optionally, a Healthchecks.io check for `HEARTBEAT_EXPIRE_URL`.
+- Also: the watchdog's `orders.paid_not_started` waits until 30 minutes before a scheduled order's window, and `orders.unpaid_overdue` reports the expiry timer not running. A cancelled WhatsApp order's receipt says it was cancelled for lack of payment.
+- Deploy note: migration 0008 backfills the deadline for unpaid orders. An order the old release places in the seconds between the migration and the switch has no deadline, so it neither counts toward capacity nor expires; staff cancel it by hand if it is never paid.
 
 ### Phase 4 — pickup hour in the paid-order message
 - New template `pedido_pagado_recoger` (es_MX, Utility): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}".
