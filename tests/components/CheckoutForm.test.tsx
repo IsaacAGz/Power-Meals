@@ -177,7 +177,7 @@ describe("CheckoutForm", () => {
 
     expect(await screen.findByRole("radio", { name: "Lo antes posible" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("radio", { name: "Programar" })).toHaveProperty("checked", true);
-    expect(screen.getByText("Los pedidos de más de 6 platillos se programan con 24 horas de anticipación.")).toBeTruthy();
+    expect(screen.getByText("Los pedidos de más de 6 platillos se programan con 24 horas de anticipación. Elige un horario.")).toBeTruthy();
     expect(screen.getByLabelText("Día")).toHaveProperty("value", "2026-12-01");
     expect(screen.getByLabelText("Horario")).toHaveProperty("value", "2026-12-01T21:00:00.000Z");
   });

@@ -47,6 +47,7 @@ const orderColumns = {
   totalCents: schema.orders.totalCents,
   pickupWindowStart: schema.orders.pickupWindowStart,
   pickupWindowEnd: schema.orders.pickupWindowEnd,
+  paymentDueAt: schema.orders.paymentDueAt,
 };
 
 /** Active orders come in pickup order: the window start, or for an ASAP order the time it was placed. */
@@ -167,6 +168,7 @@ export async function getKitchenBoard(facilityId: string): Promise<KitchenBoard>
         totalCents: row.totalCents,
         pickupStart: row.pickupWindowStart?.toISOString() ?? null,
         pickupEnd: row.pickupWindowEnd?.toISOString() ?? null,
+        paymentDueAt: row.status === "ordered_whatsapp" ? (row.paymentDueAt?.toISOString() ?? null) : null,
         lines: lines.get(row.id) ?? [],
       },
     ];

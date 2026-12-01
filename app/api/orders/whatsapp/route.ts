@@ -2,7 +2,7 @@ import { getCurrentUser } from "@/lib/auth/dal";
 import { verifyTurnstile } from "@/lib/auth/turnstile";
 import { clearGuestCart, ensureCartOwner, getPricedCart } from "@/lib/cart";
 import { readCheckoutInput, validateCheckout, type WhatsAppOrderResponse } from "@/lib/orders/checkout-input";
-import { createWhatsAppOrder } from "@/lib/orders/create";
+import { createWhatsAppOrder, PickupUnavailableError } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
 import { rememberGuestOrder } from "@/lib/orders/guest";
 import { checkOrderPickup } from "@/lib/orders/pickup";
@@ -12,6 +12,12 @@ import { hitRateLimit } from "@/lib/rate-limit";
 import { clientIp, isSameOrigin, readJsonBody, requestId } from "@/lib/request";
 
 const fail = (status: number, body: Record<string, unknown>) => Response.json({ ok: false, ...body }, { status });
+
+/** The window filled up between the check above and the order's own check under the kitchen lock. */
+function pickupRefused(error: unknown): Response {
+  if (error instanceof PickupUnavailableError) return fail(400, { errors: { recoger: error.message } });
+  throw error;
+}
 
 /** Guest orders hold kitchen time before anyone pays, so each IP and each phone gets a few per hour. */
 const GUEST_ORDERS_PER_HOUR = 3;
@@ -46,7 +52,7 @@ export async function POST(request: Request) {
     });
   }
 
-  const pickup = checkOrderPickup(target.kitchenSlug, lines, input.recoger);
+  const pickup = await checkOrderPickup(target, lines, input.recoger);
   if (!pickup.ok) return fail(400, { errors: { recoger: pickup.message } });
 
   const user = await getCurrentUser();
@@ -71,8 +77,9 @@ export async function POST(request: Request) {
     kitchenFacilityId: target.kitchenFacilityId,
     notes: input.notas || null,
     lines,
-    pickupWindow: pickup.window,
-  });
+    pickup: { choice: input.recoger, kitchenSlug: target.kitchenSlug },
+  }).catch(pickupRefused);
+  if (order instanceof Response) return order;
   if (!user) {
     await clearGuestCart(owner.sessionId);
     await rememberGuestOrder(owner.sessionId, order.id);

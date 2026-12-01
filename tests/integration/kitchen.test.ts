@@ -4,8 +4,10 @@ import { getDb, schema } from "@/lib/db";
 import { sendKitchenTicket } from "@/lib/kitchen/dispatch";
 import { getKitchenBoard, getKitchenTicket } from "@/lib/kitchen/orders";
 import { advanceKitchenOrderStatus } from "@/lib/kitchen/transition";
+import { cancelUnpaidOrder, expireUnpaidOrders } from "@/lib/orders/cancel";
 import { sendOrderNotification } from "@/lib/orders/notify";
 import { getPublicReceipt } from "@/lib/orders/public-receipt";
+import { KITCHENS_OPEN, pinClock } from "../helpers/clock";
 import { createUser, facilityId } from "../helpers/factory";
 import { sentEmails } from "../helpers/outbox";
 import { orderRow, outboxFor, placeWhatsAppOrder } from "../helpers/orders";
@@ -206,5 +208,67 @@ describe("getKitchenBoard and getKitchenTicket", () => {
     expect(ticket?.lines[0]).toMatchObject({ quantity: 2, name: "Pollo + arroz + veggies · Regular" });
     expect(ticket?.lines[0].detail).toMatch(/130 g/);
     expect(ticket?.lines[0].detail).toMatch(/Salsa roja/i);
+  });
+});
+
+describe("unpaid WhatsApp orders", () => {
+  it("are cancelled by their own kitchen's staff only, and only while unpaid", async () => {
+    const order = await placeWhatsAppOrder({ punto: "otay" });
+    const paid = await placeWhatsAppOrder({ punto: "otay" });
+    const otay = await staffAt("otay");
+    const other = await staffAt("zona-rio");
+    const otayId = await facilityId("otay");
+    await advanceKitchenOrderStatus(otayId, otay.id, paid.id, "ordered_whatsapp");
+
+    expect(await cancelUnpaidOrder(await facilityId("zona-rio"), other.id, order.id)).toEqual({
+      ok: false,
+      message: "Este pedido no está en tu cocina.",
+    });
+    expect(await cancelUnpaidOrder(otayId, otay.id, paid.id)).toEqual({
+      ok: false,
+      message: "Solo se cancelan pedidos sin pagar. Actualiza la lista.",
+    });
+    expect(await cancelUnpaidOrder(otayId, otay.id, order.id)).toEqual({ ok: true });
+    expect(await cancelUnpaidOrder(otayId, otay.id, order.id)).toEqual({ ok: true }); // a second click
+
+    expect((await orderRow(order.id)).status).toBe("cancelled");
+    const { payments, events } = await outboxFor(order.id);
+    expect(payments).toMatchObject([{ status: "failed" }]);
+    expect(events.filter((event) => event.toStatus === "cancelled")).toMatchObject([
+      { fromStatus: "ordered_whatsapp", changedByUserId: otay.id },
+    ]);
+    expect((await getKitchenBoard(otayId)).orders.map((row) => row.id)).toEqual([paid.id]);
+    expect(await getPublicReceipt((await orderRow(order.id)).publicOrderRef)).toMatchObject({
+      status: "failed",
+      origin: "whatsapp",
+    });
+  });
+
+  it("are cancelled by the expiry job once their payment is due, and show the deadline until then", async () => {
+    pinClock();
+    const asap = await placeWhatsAppOrder();
+    const window = { start: new Date("2026-11-30T23:00:00Z"), end: new Date("2026-12-01T00:00:00Z") }; // 15:00
+    const scheduled = await placeWhatsAppOrder({ pickupWindow: window });
+    const paid = await placeWhatsAppOrder();
+    const otayId = await facilityId("otay");
+    await advanceKitchenOrderStatus(otayId, (await staffAt("otay")).id, paid.id, "ordered_whatsapp");
+
+    const board = await getKitchenBoard(otayId);
+    const due = Object.fromEntries(board.orders.map((row) => [row.id, row.paymentDueAt]));
+    expect(due).toEqual({
+      [asap.id]: "2026-11-30T22:10:00.000Z",
+      [scheduled.id]: "2026-11-30T22:00:00.000Z",
+      [paid.id]: null,
+    });
+
+    expect(await expireUnpaidOrders(new Date(KITCHENS_OPEN.getTime() + 60 * 60_000))).toEqual([]);
+    expect(await expireUnpaidOrders(new Date("2026-11-30T22:05:00Z"))).toEqual([scheduled.orderNumber]);
+    expect(await expireUnpaidOrders(new Date("2026-11-30T22:10:00Z"))).toEqual([asap.orderNumber]);
+
+    expect((await orderRow(scheduled.id)).status).toBe("cancelled");
+    expect((await orderRow(asap.id)).status).toBe("cancelled");
+    expect((await orderRow(paid.id)).status).toBe("paid");
+    const { events } = await outboxFor(asap.id);
+    expect(events.find((event) => event.toStatus === "cancelled")).toMatchObject({ changedByUserId: null });
   });
 });

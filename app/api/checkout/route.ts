@@ -2,7 +2,7 @@ import { getCurrentUser } from "@/lib/auth/dal";
 import { currentCartOwner, getPricedCart } from "@/lib/cart";
 import { createRedirectCharge, isOpenpayConfigured, OpenpayError } from "@/lib/openpay";
 import { readCheckoutInput, validateCheckout } from "@/lib/orders/checkout-input";
-import { abandonOrder, attachChargeToOrder, createPendingOrder } from "@/lib/orders/create";
+import { abandonOrder, attachChargeToOrder, createPendingOrder, PickupUnavailableError } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
 import { checkOrderPickup } from "@/lib/orders/pickup";
 import { rememberCheckoutCart } from "@/lib/orders/payment";
@@ -12,6 +12,12 @@ import { hitRateLimit } from "@/lib/rate-limit";
 import { clientIp, isSameOrigin, readJsonBody, requestId, siteUrl } from "@/lib/request";
 
 const fail = (status: number, body: Record<string, unknown>) => Response.json({ ok: false, ...body }, { status });
+
+/** The window filled up between the check above and the order's own check under the kitchen lock. */
+function pickupRefused(error: unknown): Response {
+  if (error instanceof PickupUnavailableError) return fail(400, { errors: { recoger: error.message } });
+  throw error;
+}
 
 /** Creates a pending order from the server-side cart and returns the Openpay hosted payment URL. */
 export async function POST(request: Request) {
@@ -41,7 +47,7 @@ export async function POST(request: Request) {
     });
   }
 
-  const pickup = checkOrderPickup(target.kitchenSlug, lines, input.recoger);
+  const pickup = await checkOrderPickup(target, lines, input.recoger);
   if (!pickup.ok) return fail(400, { errors: { recoger: pickup.message } });
 
   const user = await getCurrentUser();
@@ -52,8 +58,9 @@ export async function POST(request: Request) {
     kitchenFacilityId: target.kitchenFacilityId,
     notes: input.notas || null,
     lines,
-    pickupWindow: pickup.window,
-  });
+    pickup: { choice: input.recoger, kitchenSlug: target.kitchenSlug },
+  }).catch(pickupRefused);
+  if (order instanceof Response) return order;
 
   try {
     const charge = await createRedirectCharge({

@@ -117,6 +117,31 @@ test("a signed-in WhatsApp order is confirmed paid by the Otay kitchen and the r
   expect(rows[0]).toEqual({ ticket: "skipped", message: "skipped" });
 });
 
+test("the kitchen cancels an unpaid order and the receipt says so", async ({ page, browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Writes shared rows.");
+
+  await signIn(page, CUSTOMER, "/pedido");
+  await confirmPlate(page, { base: "Arroz", protein: "Pollo", price: "$139" });
+  await fillPickup(page);
+  await submitWhatsApp(page);
+  await expect.poll(async () => (await latestOrder(CUSTOMER.email))?.status).toBe("ordered_whatsapp");
+  const order = await latestOrder(CUSTOMER.email);
+
+  const kitchen = await browser.newPage();
+  await signIn(kitchen, STAFF, "/kitchen/dashboard");
+  const card = kitchen.getByRole("listitem").filter({ has: kitchen.getByText(`Pedido #${order.order_number}`, { exact: true }) });
+  await expect(card.getByText(/^Se cancela sin pago: /)).toBeVisible();
+  await card.getByRole("button", { name: "Cancelar", exact: true }).click();
+  await card.getByRole("button", { name: "Sí, cancelar" }).click();
+  await expect(card).toBeHidden();
+  await expect.poll(async () => (await latestOrder(CUSTOMER.email))?.status).toBe("cancelled");
+  await kitchen.close();
+
+  await page.goto(`/pedido/success?order_ref=${order.public_order_ref}`);
+  await expect(page.getByRole("heading", { name: "Tu pedido se canceló" })).toBeVisible();
+  await expect(page.getByText(`#${order.order_number}`).first()).toBeVisible();
+});
+
 test.afterAll(async () => {
   await db().end();
 });

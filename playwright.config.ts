@@ -53,6 +53,7 @@ export default defineConfig({
       HEARTBEAT_NOTIFY_URL: "",
       HEARTBEAT_DISPATCH_URL: "",
       HEARTBEAT_WATCHDOG_URL: "",
+      HEARTBEAT_EXPIRE_URL: "",
       HEARTBEAT_BACKUP_URL: "",
     },
   },

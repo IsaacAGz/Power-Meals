@@ -1,0 +1,22 @@
+[Unit]
+Description=Power Meals: cancel unpaid WhatsApp orders past their payment deadline
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=powermeals
+Group=powermeals
+WorkingDirectory=/srv/power-meals/current
+EnvironmentFile=/srv/power-meals/shared/.env
+Environment=NODE_ENV=production
+# Lets rsyslog copy this unit's JSON lines to /var/log/power-meals/app.log for CloudWatch (deploy/rsyslog).
+SyslogIdentifier=power-meals-expire
+# Same command as `npm run orders:expire`; adjust the node path to match power-meals.service.
+ExecStart=/usr/bin/node node_modules/tsx/dist/cli.mjs --conditions=react-server scripts/expire-orders.ts
+TimeoutStartSec=120
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

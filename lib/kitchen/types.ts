@@ -37,6 +37,8 @@ export type KitchenOrder = {
   /** Both null: as soon as possible. */
   pickupStart: string | null;
   pickupEnd: string | null;
+  /** Unpaid orders: when the expiry timer cancels it if the transfer has not been confirmed. */
+  paymentDueAt: string | null;
   lines: KitchenLine[];
 };
 

@@ -272,11 +272,15 @@ export const orders = pgTable(
     // Both null: as soon as possible. Otherwise the 1-hour pickup window the customer chose.
     pickupWindowStart: timestamp("pickup_window_start", { withTimezone: true }),
     pickupWindowEnd: timestamp("pickup_window_end", { withTimezone: true }),
+    // Unpaid orders (pending_payment, ordered_whatsapp) hold their window until then; past it they stop counting
+    // toward window capacity, and an unpaid WhatsApp order is cancelled (npm run orders:expire).
+    paymentDueAt: timestamp("payment_due_at", { withTimezone: true }),
     ...timestamps,
   },
   (table) => [
     index("orders_facility_status_idx").on(table.kitchenFacilityId, table.status),
     index("orders_user_idx").on(table.userId),
+    index("orders_facility_pickup_idx").on(table.kitchenFacilityId, table.pickupWindowStart),
     check(
       "orders_fulfillment_target",
       sql`(${table.fulfillmentType} = 'delivery' AND ${table.deliveryZoneId} IS NOT NULL AND ${table.deliveryAddress} IS NOT NULL AND ${table.pickupPointId} IS NULL)

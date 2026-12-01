@@ -28,5 +28,5 @@ export async function GET(request: NextRequest) {
   const target = await resolveFulfillment(readCheckoutInput({ metodo: "recoleccion", punto: params.get("punto") }));
   if (!target) return Response.json({ message: "Elige un punto disponible." }, { status: 404, headers: noStore });
 
-  return Response.json(kitchenPickupOptions(target.kitchenSlug, plates), { headers: noStore });
+  return Response.json(await kitchenPickupOptions(target, plates), { headers: noStore });
 }
