@@ -133,10 +133,7 @@ export function OrderExperience({
               <MealBuilder
                 catalog={catalog}
                 initialTemplate={initial.template}
-                lines={cart.lines.filter((line) => line.item.kind === "meal")}
-                busyKey={busyKey}
                 onAdd={add}
-                onSetQuantity={changeQuantity}
               />
             ) : (
               <PackageBuilder catalog={catalog} initialPackage={initial.package} onAdd={add} />
@@ -145,7 +142,7 @@ export function OrderExperience({
         </section>
 
         <section aria-labelledby="tu-pedido">
-          <h2 id="tu-pedido" className="mb-5 font-display text-2xl font-extrabold tracking-tight">
+          <h2 id="tu-pedido" className="mb-5 scroll-mt-24 font-display text-2xl font-extrabold tracking-tight">
             Tu pedido
           </h2>
           {notice && (

@@ -2,17 +2,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { MealBuilder } from "@/components/order/MealBuilder";
-import { resolveLine } from "@/lib/catalog/pricing";
-import { toCartView } from "@/lib/cart/view";
-import { meal, seedCatalog } from "../fixtures/catalog";
+import { seedCatalog } from "../fixtures/catalog";
 
 const catalog = seedCatalog();
 
 function renderBuilder(props: Partial<Parameters<typeof MealBuilder>[0]> = {}) {
   const onAdd = vi.fn().mockResolvedValue(true);
-  const onSetQuantity = vi.fn();
-  render(<MealBuilder catalog={catalog} lines={[]} busyKey={null} onAdd={onAdd} onSetQuantity={onSetQuantity} {...props} />);
-  return { onAdd, onSetQuantity, user: userEvent.setup() };
+  render(<MealBuilder catalog={catalog} onAdd={onAdd} {...props} />);
+  return { onAdd, user: userEvent.setup() };
 }
 
 const confirmButton = () => screen.getByRole("button", { name: /^Confirmar/ }) as HTMLButtonElement;
@@ -42,6 +39,12 @@ describe("MealBuilder", () => {
     );
     expect((screen.getByLabelText("Base") as HTMLSelectElement).value).toBe("");
     expect(confirmButton().disabled).toBe(true);
+
+    // The cart is further down the page, so the builder says where the plate went until the next change.
+    expect(screen.getByRole("status").textContent).toContain("Listo, está en tu pedido.");
+    expect(screen.getByRole("link", { name: "Ver tu pedido" }).getAttribute("href")).toBe("#tu-pedido");
+    await user.selectOptions(screen.getByLabelText("Base"), "arroz");
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("keeps the row when the add fails", async () => {
@@ -50,10 +53,28 @@ describe("MealBuilder", () => {
     await user.selectOptions(screen.getByLabelText("Proteína"), "pollo");
     await user.click(confirmButton());
     expect((screen.getByLabelText("Base") as HTMLSelectElement).value).toBe("arroz");
+    expect(screen.queryByText("Listo, está en tu pedido.")).toBeNull();
+  });
+
+  it("hides the suggested plates until asked", async () => {
+    const { user } = renderBuilder();
+    const toggle = screen.getByRole("button", { name: "Ver platillos sugeridos" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: /Pollo \+ camote \+ veggies/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Categorías de platillos" })).toBeNull();
+
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Ocultar platillos sugeridos");
+    expect(screen.getByRole("button", { name: /Pollo \+ camote \+ veggies/ })).toBeTruthy();
+
+    await user.click(toggle);
+    expect(screen.queryByRole("button", { name: /Pollo \+ camote \+ veggies/ })).toBeNull();
   });
 
   it("fills the open row from a suggested plate without adding it", async () => {
     const { user, onAdd } = renderBuilder();
+    await user.click(screen.getByRole("button", { name: "Ver platillos sugeridos" }));
     await user.click(screen.getByRole("button", { name: /Pollo \+ camote \+ veggies/ }));
     expect(onAdd).not.toHaveBeenCalled();
     expect((screen.getByLabelText("Base") as HTMLSelectElement).value).toBe("camote");
@@ -67,12 +88,5 @@ describe("MealBuilder", () => {
     const { user } = renderBuilder();
     await user.selectOptions(screen.getByLabelText("Base"), "ensalada");
     expect((screen.getByRole("radio", { name: /Doble carb/ }) as HTMLInputElement).disabled).toBe(true);
-  });
-
-  it("changes quantity and removes a confirmed plate", async () => {
-    const lines = toCartView([resolveLine(catalog, meal(), 2)!]).lines;
-    const { user, onSetQuantity } = renderBuilder({ lines });
-    await user.click(screen.getByRole("button", { name: /Quitar Pollo \+ arroz/ }));
-    expect(onSetQuantity).toHaveBeenCalledWith(lines[0].key, lines[0].item, 0);
   });
 });
