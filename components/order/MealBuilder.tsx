@@ -194,7 +194,7 @@ export function MealBuilder({
               )}
             </FormField>
           </div>
-          <div className="mt-6 grid min-w-0 gap-6 md:grid-cols-3">
+          <div className="mt-6 grid min-w-0 gap-6 sm:grid-cols-2">
             <ChoiceGroup
               legend="Tamaño"
               value={row.size}
