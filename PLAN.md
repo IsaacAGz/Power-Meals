@@ -2,6 +2,53 @@
 
 The retail app is built and running locally. This file is what is left before and after the production launch on EC2. [`power-meals.md`](./power-meals.md) is the portfolio brief for the current app. `power-meals-v2.md` is the original build prompt. [`.cursor/rules/application.mdc`](./.cursor/rules/application.mdc) is the runtime model. Server steps are in [`docs/ec2-setup.md`](./docs/ec2-setup.md). When they disagree, follow the code.
 
+## Launch status (2026-11-30)
+
+**Staging is live and verified, and the next step is the [production cutover](#production-cutover).** Sections 0–11 of [`docs/ec2-setup.md`](./docs/ec2-setup.md) are done on the real server, the [smoke test](#smoke-test) passed, and backups have been restored once. `powermealstj.com` and `www` are not on the new server yet.
+
+### How the launch is being run
+
+- The project owner runs every AWS console click, CloudShell command and server command, then pastes the output back. An agent working on this never has AWS or server access. Give exact commands, one per code block. Multi-line pastes into the Session Manager shell got mangled, so avoid `\` continuations.
+- There are two shells. Use **CloudShell** (`~ $`, us-west-2) for `aws` commands that touch IAM, S3 setup, CloudWatch, DLM or EC2. Use the **server shell** (Session Manager, `ssm-user@ip-172-31-46-240`) for everything on the box. The instance role can't read IAM. `ssm-user` needs `sudo journalctl` to see unit logs.
+- Secrets (the `.env` values, passwords, the pepper, the Cloudflare token, Healthchecks ping URLs) never go into chat or the repo. The owner edits `/srv/power-meals/shared/.env` with `sudo nano`.
+- Deploys: in the server shell, run `sudo /srv/power-meals/current/scripts/deploy.sh` (rollback: `… deploy.sh rollback`). It deploys `origin/main`, so push first. Releases live in `/srv/power-meals/releases/`. `00004` (commit `5aab22a`) is current.
+- Code and doc changes go on a branch in a worktree, because another session uses the main checkout. Push only when the owner says so.
+
+### What is running
+
+| Piece | Value |
+|---|---|
+| Instance | `i-0ce9e1b53c31a086c`, `t3.medium`, Ubuntu 26.04, Elastic IP `54.188.160.18`, role `power-meals-ec2` |
+| Disk | `vol-047ed419aa35ce44f`, 30 GB, encrypted, tagged `Backup=power-meals` |
+| Software | Node 22, PostgreSQL 18.6 and Redis 8 (both from Ubuntu), Nginx, CloudWatch agent 1.300075 |
+| DNS (Cloudflare, all **DNS only**) | `origin` A → the Elastic IP; `staging` CNAME → `dsrg4j4f1c6ko.cloudfront.net` |
+| CloudFront | Distribution `E38E2EYH5KY1NS` on the **Pro flat-rate plan** ($15/month, ten behaviors at most). Alternate name: `staging` only. Five behaviors, as in [section 9](./docs/ec2-setup.md#9-cloudfront-behaviors) |
+| Origin certificate | Let's Encrypt via the Cloudflare DNS challenge, for the root domain, `www`, `origin` and `staging`. Expires 2027-02-26; the renewal dry run passed |
+| Security group | 443 only, from the prefix list `com.amazonaws.global.cloudfront.origin-facing`. No port 80 rule: that prefix list counts as about 55 of the 60 rules a group allows |
+| Timers | `notify`, `watchdog`, `cloudfront-ips` and `backup` are installed. `dispatch` is not installed, because there are no printers or SQS queue yet |
+| Staff | `cocina.{otay,plazario,plazamonarca,elpunto}@powermealstj.com` |
+| `.env` | `NEXT_PUBLIC_SITE_URL` is still the staging URL and `NEXT_PUBLIC_SENTRY_ENVIRONMENT=staging`. Both change at the cutover |
+| Logs and alarms | Log groups `/power-meals/app` (30 days) and `/power-meals/nginx-error` (14 days). Alarms `power-meals-{errors,watchdog,disk,memory}` go to SNS `power-meals-alerts` (email confirmed) |
+| Uptime | UptimeRobot keyword monitor on `https://staging.powermealstj.com/` and HTTP monitor on `/menu`. Both move to the root domain at the cutover |
+| Backups | Nightly dump to `s3://power-meals-backups-<account-id>/postgres/` (03:30 Tijuana time). The first dump was 2026-11-30 06:20 UTC, and restoring it into a scratch database matched the live row counts. DLM takes a daily disk snapshot at 11:00 UTC and keeps 7 |
+
+### Things that bit during staging
+
+- **Turnstile fails every browser a test drives:** Playwright Chromium, Chrome over CDP, and Chrome in WSL (error 600010). The smoke suite therefore hands the registration and reset-request forms to a person, who fills them in their own browser. See [`smoke/README.md`](./smoke/README.md).
+- **Nginx `limit_req` caused 503s three times.** One page load fires many `?_rsc` prefetches; the measured peak was 64 requests/s. The limits now are `pm_general` 50 r/s with a burst of 200, `pm_auth` 30 r/min with a burst of 20, and the static paths are exempt. The app's own Redis limits (`ratelimit:*`) still apply on top: 5 logins per email, 20 per IP, and 5 registrations per IP per hour.
+- **Clearing rate-limit counters:** `redis-cli -u` fails with WRONGPASS. Delete the `ratelimit:*` keys with a short `tsx` script that uses `getRedis()` from the app instead.
+- **CloudFront's default behavior must allow all methods.** With GET/HEAD only, it answers POSTs with 403 "only cachable requests".
+- **Smoke data** is removed with `npm run smoke:cleanup -- smoke.powermealstj.com --yes` on the server. Real test accounts created by hand are deleted with SQL, together with their orders.
+
+### Open items (none of them block the cutover)
+
+- [ ] **Duplicate DLM policy?** A `power-meals daily` policy was created on 2026-11-24, and a second one (`policy-070065b2c68243c41`) on 2026-11-30. With both, the disk is snapshotted twice a day. In CloudShell, run `aws dlm get-lifecycle-policies` and delete the extra one with `aws dlm delete-lifecycle-policy --policy-id <id>`.
+- [ ] **Confirm the first snapshot** after 11:00 UTC: `aws ec2 describe-snapshots --owner-ids self --filters Name=tag:Backup,Values=power-meals --query 'Snapshots[].[SnapshotId,StartTime,State]' --output text`.
+- [ ] **Sentry through CloudFront** has not been checked with a test error yet.
+- [ ] **Plaza Río staff row:** check `email_verified_at` and that the display name keeps its accent.
+- [ ] **No MX record on `powermealstj.com`,** so replies to `pedidos@` bounce. Add mail hosting or a forwarder for the root domain. `smoke.powermealstj.com` has its own MX for SES inbound.
+- [ ] **Healthchecks.io:** keep `dispatch-timer` paused until printers exist. `backup` should have turned green on its first ping (2026-11-30 06:20 UTC); confirm it.
+
 ## Already built
 
 - [x] Platform: Next.js on Node, PostgreSQL, Redis sessions, Drizzle schema and seed
@@ -48,25 +95,25 @@ Launch takes WhatsApp orders with a bank transfer. Card payment, the WhatsApp Cl
 
 Follow [`docs/ec2-setup.md`](./docs/ec2-setup.md) in order:
 
-- [ ] Section 0: launch the instance (encrypted volume tagged `Backup=power-meals`, the `power-meals-ec2` role, Elastic IP, `origin.powermealstj.com`), install Node 22, PostgreSQL 18, Redis and Nginx, and the origin certificate through the DNS challenge
-- [ ] Sections 1–5: app user, PostgreSQL, Redis with persistence on, security groups (SSH through Session Manager or the admin IP)
-- [ ] Production `.env`, including `NEXT_PUBLIC_SITE_URL=https://powermealstj.com`, Sentry with `NEXT_PUBLIC_SENTRY_ENVIRONMENT=production`, and the `HEARTBEAT_*` URLs. Back up `PASSWORD_PEPPER` with the database credentials
-- [ ] Deploy (build after `.env` is final), seed, and one staff account per kitchen
-- [ ] Notify, dispatch, watchdog and backup timers; unpause their Healthchecks.io checks
-- [ ] CloudFront IP list and its timer, then Nginx
-- [ ] CloudFront behaviors, including `/monitoring*` with all HTTP methods for Sentry
-- [ ] CloudWatch: rsyslog, agent, metric filters and alarms on the existing `power-meals-alerts` topic (in a new shell, set `TOPIC` from `aws sns list-topics` first)
-- [ ] Run one backup and restore it into a scratch database
+- [x] Section 0: launch the instance (encrypted volume tagged `Backup=power-meals`, the `power-meals-ec2` role, Elastic IP, `origin.powermealstj.com`), install Node 22, PostgreSQL 18, Redis and Nginx, and the origin certificate through the DNS challenge
+- [x] Sections 1–5: app user, PostgreSQL, Redis with persistence on, security groups (443 from the CloudFront prefix list only; shell through Session Manager)
+- [x] Staging `.env` with the `HEARTBEAT_*` URLs, Sentry `NEXT_PUBLIC_SENTRY_ENVIRONMENT=staging`, `BACKUP_S3_BUCKET`. `PASSWORD_PEPPER` is backed up with the database credentials. The production values are set at the [cutover](#production-cutover)
+- [x] Deploy, seed, and one staff account per kitchen
+- [x] Notify, watchdog and backup timers, with their Healthchecks.io checks green. The dispatch timer waits for the [real kitchen queue](#real-kitchen-queue)
+- [x] CloudFront IP list and its timer, then Nginx
+- [x] CloudFront behaviors. Sentry's `/monitoring` goes through the default behavior, which allows all methods
+- [x] CloudWatch: rsyslog, agent, metric filters and the four alarms on `power-meals-alerts`
+- [x] One backup run and a restore into a scratch database (2026-11-30)
 
 ### Smoke test
 
-On `staging.powermealstj.com` (CloudFront in front of EC2), before moving DNS:
+On `staging.powermealstj.com` (CloudFront in front of EC2), before moving DNS. `npm run smoke` passed 7/7 on 2026-11-30, and the smoke data was cleaned up afterwards.
 
-- [ ] Register, confirm the email, sign in, reset the password
-- [ ] WhatsApp order as a guest and signed in
-- [ ] Each kitchen account sees only its kitchen; marking an order paid sends the email and moves the receipt
-- [ ] A test error reaches Sentry through CloudFront; app log lines reach CloudWatch
-- [ ] The order flow on a real phone over mobile data
+- [x] Register, confirm the email, sign in, reset the password
+- [x] WhatsApp order as a guest and signed in
+- [x] Each kitchen account sees only its kitchen; marking an order paid sends the email and moves the receipt
+- [ ] A test error reaches Sentry through CloudFront (not yet checked); app log lines reach CloudWatch (done)
+- [x] The order flow on a real phone over mobile data: the map loaded, WhatsApp opened, and the confirmation email arrived
 
 ## After the smoke test
 
@@ -77,9 +124,16 @@ Once the server, services and kitchen devices are connected:
 
 ## Production cutover
 
-- [ ] Point `powermealstj.com` at CloudFront/EC2
-- [ ] UptimeRobot: keyword monitor on `https://powermealstj.com/` (`Power Meals`), HTTP monitor on `/menu`, SSL expiry alerts
-- [ ] Watch Sentry and Healthchecks.io for the first hour. There is no static fallback (the Cloudflare Worker was deleted); roll back with `scripts/deploy.sh rollback`
+This is the next step. It is the only one that changes what real customers see, so pick a quiet hour. Detailed commands are in [`docs/ec2-setup.md` section 12](./docs/ec2-setup.md#12-cutover-to-powermealstjcom).
+
+- [ ] Check that the CloudFront ACM certificate covers `powermealstj.com` and `www`
+- [ ] `.env`: `NEXT_PUBLIC_SITE_URL=https://powermealstj.com` and `NEXT_PUBLIC_SENTRY_ENVIRONMENT=production`, then deploy again. Both values are inlined at build time, so a restart is not enough
+- [ ] CloudFront: add `powermealstj.com` and `www.powermealstj.com` as alternate domain names
+- [ ] Cloudflare: write down the current root and `www` records, then point both at the distribution (DNS only)
+- [ ] Check both names over HTTPS, place one WhatsApp order, mark it paid from the kitchen board, then delete it
+- [ ] UptimeRobot: move the keyword monitor (`Power Meals`) and the `/menu` monitor to `https://powermealstj.com/`, with SSL expiry alerts on
+- [ ] Watch Sentry and Healthchecks.io for the first hour. There is no static fallback (the Cloudflare Worker was deleted). Roll back a bad build with `scripts/deploy.sh rollback`, and a bad DNS change by restoring the written-down records
+- [ ] Decide whether `staging` stays as an alternate name. It points at the live database after the cutover
 
 ## Kitchen devices
 

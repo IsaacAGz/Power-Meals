@@ -1,6 +1,6 @@
 # EC2 server setup
 
-How the Node.js app, PostgreSQL, and Redis run on one EC2 instance behind CloudFront. Section 0 creates the instance; sections 1–11 set it up, in order. Commands assume Ubuntu 24.04 with systemd.
+How the Node.js app, PostgreSQL, and Redis run on one EC2 instance behind CloudFront. Section 0 creates the instance; sections 1–11 set it up, in order, and section 12 moves the live domain onto it. Commands assume Ubuntu 24.04 with systemd.
 
 ```mermaid
 flowchart LR
@@ -434,7 +434,7 @@ Each tool covers one question. All of them are free or cost a few dollars a mont
 
 1. Create a Next.js project in Sentry. Set `NEXT_PUBLIC_SENTRY_DSN` in `.env` (and `NEXT_PUBLIC_SENTRY_ENVIRONMENT=staging` on a staging box), then deploy again (section 6): the DSN is inlined into the browser bundle.
 2. Optional: set `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_AUTH_TOKEN` (an org token with source map upload) so `npm run build` uploads source maps and removes them from `.next`.
-3. Browser errors go to `/monitoring` on this site and the server forwards them, so the CSP is unchanged. Add the `/monitoring*` CloudFront behavior from section 9.
+3. Browser errors go to `/monitoring` on this site and the server forwards them, so the CSP is unchanged. CloudFront needs no extra behavior for this: the default behavior in section 9 already passes POSTs through uncached.
 
 [`lib/sentry-options.ts`](../lib/sentry-options.ts) turns off the SDK's default collection of headers, cookies, request bodies, query strings and stack-frame variables, and scrubs `order_ref` and `token` from URLs. Only the stack trace and the route are sent.
 
@@ -531,7 +531,21 @@ The app writes one JSON line per event ([`lib/log.ts`](../lib/log.ts)) with phon
      --statistic Sum --period 300 --threshold 1 --comparison-operator GreaterThanOrEqualToThreshold
    ```
 
-   Add the disk and memory alarms from the console (CloudWatch → Alarms → `PowerMeals` namespace → `disk_used_percent` for `/` above 80, `mem_used_percent` above 90), since their dimensions depend on the instance.
+   The disk and memory alarms need the dimensions the agent actually sends. List them first, then use them as shown:
+
+   ```bash
+   aws cloudwatch list-metrics --namespace PowerMeals --query 'Metrics[].[MetricName,Dimensions]'
+   INSTANCE=<instance-id>
+   alarm --alarm-name power-meals-disk --namespace PowerMeals --metric-name disk_used_percent \
+     --dimensions Name=path,Value=/ Name=InstanceId,Value=$INSTANCE Name=fstype,Value=ext4 \
+     --statistic Average --period 300 --threshold 80 --comparison-operator GreaterThanThreshold
+   aws cloudwatch put-metric-alarm --alarm-name power-meals-memory --alarm-actions "$TOPIC" --ok-actions "$TOPIC" \
+     --namespace PowerMeals --metric-name mem_used_percent --dimensions Name=InstanceId,Value=$INSTANCE \
+     --statistic Average --period 300 --evaluation-periods 3 --threshold 90 \
+     --comparison-operator GreaterThanThreshold --treat-missing-data breaching
+   ```
+
+   The memory alarm treats missing data as breaching, so it also fires if the agent stops reporting. New alarms show `INSUFFICIENT_DATA` for the first 5–15 minutes, then turn `OK` and send one OK email each. If `TOPIC` is unset in a new shell, get it with `aws sns list-topics`.
 
 Query recent errors in **Logs Insights** on `/power-meals/app`:
 
@@ -543,7 +557,7 @@ fields ts, event, orderId, message | filter level = "error" | sort ts desc | lim
 
 ### UptimeRobot
 
-`/api/health` only answers localhost (section 8), so from outside monitor the pages: a keyword monitor on `https://powermealstj.com/` for `Power Meals`, an HTTP monitor on `https://powermealstj.com/menu`, and SSL expiry alerts. Database and Redis outages are caught by the watchdog check above.
+`/api/health` only answers localhost (section 8), so from outside monitor the pages: a keyword monitor on `https://powermealstj.com/` for `Power Meals`, an HTTP monitor on `https://powermealstj.com/menu`, and SSL expiry alerts. Database and Redis outages are caught by the watchdog check above. Before the cutover, point both monitors at `staging.powermealstj.com` and change the URLs in section 12.
 
 ## 11. Backups
 
@@ -622,7 +636,7 @@ Add this inline policy to the EC2 instance role. Write and read cover the nightl
    sudo systemctl daemon-reload
    sudo systemctl enable --now power-meals-backup.timer
    sudo systemctl start power-meals-backup.service      # one run now; blocks until the upload finishes
-   journalctl -u power-meals-backup -n 20              # db.backup.uploaded with key, bytes and seconds
+   sudo journalctl -u power-meals-backup -n 20 --no-pager   # db.backup.uploaded with key, bytes and seconds (sudo: ssm-user cannot read the system journal)
    systemctl list-timers power-meals-backup.timer      # next run
    ```
 
@@ -630,9 +644,11 @@ A failed run logs `db.backup.crashed` (a CloudWatch `level = "error"` line), rep
 
 ### EBS snapshots (Data Lifecycle Manager)
 
-Tag the volume that holds `/var/lib/postgresql` (the root volume, if PostgreSQL was not moved) and let DLM snapshot it every day:
+Tag the volume that holds `/var/lib/postgresql` (the root volume, if PostgreSQL was not moved) and let DLM snapshot it every day. The policy is per account, not per instance: check `aws dlm get-lifecycle-policies` first, and skip `create-lifecycle-policy` if a `power-meals daily` policy already exists. Two policies on the same tag mean two snapshots a day.
 
 ```bash
+aws ec2 describe-volumes --filters Name=attachment.instance-id,Values=<instance-id> \
+  --query 'Volumes[].[VolumeId,Size,Encrypted,Attachments[0].Device]' --output text
 aws ec2 create-tags --resources <vol-id> --tags Key=Backup,Value=power-meals
 aws dlm create-default-role --resource-type snapshot      # once per account; creates AWSDataLifecycleManagerDefaultRole
 aws dlm create-lifecycle-policy --description "power-meals daily" --state ENABLED \
@@ -649,6 +665,8 @@ aws dlm create-lifecycle-policy --description "power-meals daily" --state ENABLE
     }]
   }'
 ```
+
+The day after, confirm a snapshot exists: `aws ec2 describe-snapshots --owner-ids self --filters Name=tag:Backup,Values=power-meals --query 'Snapshots[].[SnapshotId,StartTime,State]' --output text`.
 
 `Times` is UTC. 11:00 UTC is 03:00 or 04:00 in Tijuana, depending on daylight saving time. Snapshots of an encrypted volume are encrypted too. A snapshot is crash-consistent: PostgreSQL starts from it the same way it starts after a power cut, replaying its WAL. That works because the data directory and WAL are on the same volume.
 
@@ -670,11 +688,12 @@ pg_restore --list /var/tmp/restore.dump > /dev/null && echo "archive OK"
 sudo -u postgres createdb -O powermeals powermeals_restore
 sudo -u postgres pg_restore --dbname=powermeals_restore --no-owner --role=powermeals --exit-on-error /var/tmp/restore.dump
 sudo -u postgres psql powermeals_restore -c "select count(*) as orders, max(created_at) as latest from orders"
+for db in powermeals powermeals_restore; do sudo -u postgres psql -d $db -tAc "select '$db', (select count(*) from users), (select count(*) from orders), (select count(*) from meal_templates), (select count(*) from pickup_points)"; done
 sudo -u postgres dropdb powermeals_restore
 rm /var/tmp/restore.dump
 ```
 
-`latest` should be from the evening before the dump.
+`latest` should be from the evening before the dump. The two count lines should match, unless orders or accounts were created since the dump. The first drill, on 2026-11-30, matched exactly. The AWS CLI is already installed on the current server.
 
 **Replace the live database.** Orders placed after the dump are lost, so take the newest dump. If PostgreSQL itself is still up, take a fresh dump first with `sudo systemctl start power-meals-backup.service`. Stop everything that writes, keep the broken database under another name, then restore:
 
@@ -691,3 +710,29 @@ curl -s http://127.0.0.1:3000/api/health
 Check `/kitchen/dashboard` and one receipt. Drop `powermeals_broken_*` once you are sure it is not needed. Redis sessions still point at user ids from the old database. They stay valid as long as the users exist in the dump. Otherwise, `redis-cli -a '<password>' -n 0 flushdb` signs everyone out.
 
 **Restore a whole volume (instance or disk lost).** In the EC2 console, find the newest snapshot tagged `Backup=power-meals`. Create a volume from it in the instance's availability zone, with encryption on. Then either attach it to a replacement instance in place of the lost volume, or attach it as a second disk and copy what is needed off it. PostgreSQL replays its WAL on first start. If the snapshot is older than the newest S3 dump, restore that dump on top using the steps above.
+
+## 12. Cutover to powermealstj.com
+
+Do this after the smoke test (PLAN.md) passes on `staging`. It is the only step customers notice, so pick a quiet hour and keep Sentry, Healthchecks.io and UptimeRobot open. The server already answers for the root domain and `www`: they are on the origin certificate and in the Nginx `server_name`. What changes is the build, CloudFront and DNS.
+
+1. **CloudFront certificate.** ACM (us-east-1) → the certificate attached to the distribution → **Domains** must list `powermealstj.com` and `www.powermealstj.com` as *Issued*. If it doesn't, request a new one with all three names, validate it by DNS in Cloudflare, and attach it in step 3.
+2. **Production build.** In `/srv/power-meals/shared/.env`, set `NEXT_PUBLIC_SITE_URL=https://powermealstj.com` and `NEXT_PUBLIC_SENTRY_ENVIRONMENT=production`. Then deploy again: `sudo /srv/power-meals/current/scripts/deploy.sh`. Both values are inlined at build time, so a restart is not enough. The site URL is used in email links and receipt links, and in the Origin checks on Server Actions. From here until step 4, `staging` sends emails with root-domain links that don't work yet, so do steps 2–4 together.
+3. **CloudFront names.** Distribution → **General** → **Edit** → **Alternate domain names**: add `powermealstj.com` and `www.powermealstj.com`, keeping `staging`. Save, and wait until **Last modified** shows a date instead of *Deploying*.
+4. **DNS.** In Cloudflare, first write down (or screenshot) the current root and `www` records, since they are the rollback. Then:
+   - root `@`: CNAME → the distribution's `*.cloudfront.net` name, **DNS only**. Cloudflare flattens a CNAME at the apex.
+   - `www`: CNAME → the same name, **DNS only**.
+
+   Leave `origin`, `staging`, the ACM validation CNAMEs, the SES DKIM/SPF/DMARC records and `smoke` (MX) alone.
+5. **Check.**
+
+   ```bash
+   curl -sI https://powermealstj.com/ | grep -iE '^(HTTP|via|strict-transport|content-security)'
+   curl -sI https://www.powermealstj.com/ | head -1
+   curl -sI http://powermealstj.com/ | grep -iE '^(HTTP|location)'     # 301 to https
+   ```
+
+   Then, in a browser: sign in as a kitchen account, place one WhatsApp order as a guest, mark it paid on `/kitchen/dashboard`, check that the email arrives with a `powermealstj.com` link, and delete the order afterwards. Turnstile already allows the root domain.
+6. **Monitors.** UptimeRobot: change both monitors' URLs to `https://powermealstj.com/` and `https://powermealstj.com/menu`. Sentry: new events should carry `environment: production`.
+7. **First hour.** Watch Sentry, the CloudWatch alarm emails and Healthchecks.io. If the new build misbehaves, run `sudo /srv/power-meals/current/scripts/deploy.sh rollback`. Note that this goes back to the staging build, with its staging URL. If the domain itself misbehaves, restore the DNS records written down in step 4.
+
+Afterwards, decide whether to keep `staging` as an alternate name. After the cutover it is the live site under another name, with the live database. Removing it means deleting the CNAME and the alternate name; the certificates can keep it.
