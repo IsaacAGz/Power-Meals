@@ -41,6 +41,8 @@ export function PickupPicker({
 }) {
   const key = punto && plates > 0 ? `${punto}:${plates}` : "";
   const [load, setLoad] = useState<Load>({ key: "", options: null, failed: false });
+  // Bumped by "Intentar de nuevo" to fetch the same key again.
+  const [attempt, setAttempt] = useState(0);
   const latest = useRef({ value, onChange, onOptions });
   useEffect(() => {
     latest.current = { value, onChange, onOptions };
@@ -64,7 +66,7 @@ export function PickupPicker({
         latest.current.onOptions?.(null);
       });
     return () => controller.abort();
-  }, [key, punto, plates]);
+  }, [key, punto, plates, attempt]);
 
   const options = load.key === key ? load.options : null;
 
@@ -76,9 +78,19 @@ export function PickupPicker({
           {plates > 0 ? "Elige un punto de recolección para ver los horarios." : "Agrega platillos para ver los horarios."}
         </p>
       ) : load.key === key && load.failed ? (
-        <p role="alert" className="text-[15px] font-medium text-danger">
-          No pudimos cargar los horarios. Revisa tu conexión e intenta de nuevo.
-        </p>
+        <div role="alert" className="flex flex-col items-start gap-2">
+          <p className="text-[15px] font-medium text-danger">No pudimos cargar los horarios.</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoad({ key: "", options: null, failed: false });
+              setAttempt((count) => count + 1);
+            }}
+            className={`${textLink} text-[15px]`}
+          >
+            Intentar de nuevo
+          </button>
+        </div>
       ) : !options ? (
         <p className="text-[15px] text-muted" aria-live="polite">
           Cargando horarios…
