@@ -8,12 +8,12 @@ import { GET as publicStatus } from "@/app/api/orders/public-status/route";
 import { POST as whatsAppOrder } from "@/app/api/orders/whatsapp/route";
 import { GET as pickupWindows } from "@/app/api/pickup-windows/route";
 import type { CartView } from "@/lib/cart/view";
-import { whatsAppOrderKey } from "@/lib/cart/keys";
+import { getPricedCart } from "@/lib/cart";
+import { guestOrdersKey, whatsAppOrderKey } from "@/lib/cart/keys";
 import { getDb, schema } from "@/lib/db";
 import type { KitchenBoard } from "@/lib/kitchen/types";
 import { kitchenHours } from "@/lib/kitchens";
 import { pickupOptions, type PickupOptions } from "@/lib/orders/pickup-window";
-import { claimWhatsAppOrder } from "@/lib/orders/whatsapp";
 import { getRedis } from "@/lib/redis";
 import { meal } from "../fixtures/catalog";
 import { KITCHENS_OPEN, pinClock } from "../helpers/clock";
@@ -51,18 +51,63 @@ describe("POST /api/orders/whatsapp", () => {
     await addToCart(owner, meal(), 1);
 
     const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ punto: "zona-rio" })));
-    expect(await json(response)).toEqual({ ok: true, saved: true });
+    const saved = await json(response);
+    expect(saved).toEqual({ ok: true, saved: true, orderNumber: expect.any(Number), receiptPath: expect.stringMatching(/^\/pedido\/success\?order_ref=/) });
     const orders = await getDb().select().from(schema.orders).where(eq(schema.orders.userId, user.id));
     expect(orders).toMatchObject([{ status: "ordered_whatsapp", customerEmail: user.email, totalCents: 13_900 }]);
   });
 
-  it("only remembers a guest order on the session", async () => {
+  it("saves a guest order after Turnstile, clears the guest cart, and remembers the order on the session", async () => {
     const visitor = await guest();
     await addToCart(visitor, meal(), 1);
-    const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody()));
-    expect(await json(response)).toEqual({ ok: true, saved: false });
+    const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ turnstileToken: "pass" })));
+    const saved = await json<{ orderNumber: number; receiptPath: string }>(response);
+    expect(saved).toMatchObject({ ok: true, saved: true });
+
+    const [order] = await getDb().select().from(schema.orders);
+    expect(order).toMatchObject({ orderNumber: saved.orderNumber, userId: null, customerEmail: "", status: "ordered_whatsapp", paidAt: null });
+    expect(saved.receiptPath).toBe(`/pedido/success?order_ref=${order.publicOrderRef}`);
+    expect(await getPricedCart(visitor)).toEqual([]);
+    expect(await getRedis().smembers(guestOrdersKey(visitor.sessionId))).toEqual([order.id]);
+    expect(await getRedis().exists(whatsAppOrderKey(visitor.sessionId))).toBe(0);
+  });
+
+  it("stores nothing for a guest without a passing Turnstile token", async () => {
+    const visitor = await guest();
+    await addToCart(visitor, meal(), 1);
+    for (const body of [pickupBody(), pickupBody({ turnstileToken: "fail" })]) {
+      const response = await whatsAppOrder(post("/api/orders/whatsapp", body));
+      expect(response.status).toBe(400);
+      expect(await json(response)).toEqual({ ok: false, message: "Confirma que no eres un robot e intenta de nuevo." });
+    }
     expect(await getDb().select().from(schema.orders)).toEqual([]);
-    expect(await getRedis().exists(whatsAppOrderKey(visitor.sessionId))).toBe(1);
+    expect(await getPricedCart(visitor)).toHaveLength(1);
+  });
+
+  it("allows 3 guest orders an hour per IP and per phone", async () => {
+    const visitor = await guest();
+    const send = async (ip: string, telefono: string) => {
+      await addToCart(visitor, meal(), 1);
+      const response = await whatsAppOrder(
+        post("/api/orders/whatsapp", pickupBody({ turnstileToken: "pass", telefono }), { "x-real-ip": ip }),
+      );
+      return response.status;
+    };
+
+    for (let i = 0; i < 3; i += 1) expect(await send("10.0.0.1", `664 000 000${i}`)).toBe(200);
+    expect(await send("10.0.0.1", "664 000 0009")).toBe(429); // same IP
+    for (let i = 0; i < 2; i += 1) expect(await send(`10.0.1.${i}`, "664 111 2222")).toBe(200);
+    expect(await send("10.0.2.1", "664-111-2222")).toBe(200);
+    expect(await send("10.0.3.1", "(664) 111 2222")).toBe(429); // same phone, written differently
+    expect(await getDb().select().from(schema.orders)).toHaveLength(6);
+  });
+
+  it("does not ask a signed-in customer for Turnstile or count toward the guest limits", async () => {
+    const owner = await signIn((await createUser()).id);
+    for (let i = 0; i < 4; i += 1) {
+      await addToCart(owner, meal(), 1);
+      expect((await whatsAppOrder(post("/api/orders/whatsapp", pickupBody()))).status).toBe(200);
+    }
   });
 
   it("rejects delivery, an empty cart, and an unknown pickup point", async () => {
@@ -100,7 +145,7 @@ describe("pickup windows", () => {
     const window = otay(2).windows[2];
 
     const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start })));
-    expect(await json(response)).toEqual({ ok: true, saved: true });
+    expect(await json(response)).toMatchObject({ ok: true, saved: true });
     expect(await ordersOf(user.id)).toMatchObject([{ pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) }]);
   });
 
@@ -136,20 +181,15 @@ describe("pickup windows", () => {
     expect(await ordersOf(user.id)).toEqual([]);
   });
 
-  it("keeps a guest's window through the sign-in that saves the order", async () => {
+  it("stores a guest's window", async () => {
     const visitor = await guest();
     await addToCart(visitor, meal(), 2);
     const window = otay(2).windows[0];
-    expect(await json(await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start }))))).toEqual({
-      ok: true,
-      saved: false,
-    });
-
-    // Even after that hour has passed: the kitchen already saw it in the customer's message.
-    pinClock(new Date("2026-12-02T20:00:00Z"));
-    const user = await createUser();
-    expect(await claimWhatsAppOrder(visitor.sessionId, user.id)).toBe(true);
-    expect(await ordersOf(user.id)).toMatchObject([{ pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) }]);
+    const response = await whatsAppOrder(post("/api/orders/whatsapp", pickupBody({ recoger: window.start, turnstileToken: "pass" })));
+    expect(response.status).toBe(200);
+    expect(await getDb().select().from(schema.orders)).toMatchObject([
+      { userId: null, pickupWindowStart: new Date(window.start), pickupWindowEnd: new Date(window.end) },
+    ]);
   });
 });
 

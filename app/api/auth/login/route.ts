@@ -4,7 +4,7 @@ import { authError, forbiddenOrigin, tooManyAttempts, type AuthResponse } from "
 import { parseLogin, safeNextPath } from "@/lib/auth/validation";
 import { findUserByEmail } from "@/lib/auth/verify-email";
 import { migrateGuestCartToUser } from "@/lib/cart";
-import { claimWhatsAppOrder } from "@/lib/orders/whatsapp";
+import { claimGuestOrders } from "@/lib/orders/guest";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { clientIp, isSameOrigin, readJsonBody } from "@/lib/request";
 import { getSession, rotateSession } from "@/lib/session";
@@ -40,6 +40,6 @@ export async function POST(request: Request) {
   const guestSessionId = (await getSession())?.id;
   const session = await rotateSession({ userId: user.id });
   await migrateGuestCartToUser(session.id, user.id);
-  if (guestSessionId) await claimWhatsAppOrder(guestSessionId, user.id);
+  if (guestSessionId) await claimGuestOrders(guestSessionId, user.id);
   return Response.json({ ok: true, redirectTo: safeNextPath(body.next, homeFor(user)) } satisfies AuthResponse);
 }

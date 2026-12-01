@@ -44,6 +44,8 @@ export async function confirmPlate(page: Page, plate: { base: string; protein: s
 export async function submitWhatsApp(page: Page): Promise<string> {
   await page.context().route("https://wa.me/**", (route) => route.fulfill({ status: 200, body: "wa.me" }));
   const popupPromise = page.waitForEvent("popup");
+  // A guest's button waits for the Turnstile token (the e2e server uses Cloudflare's always-pass test keys).
+  await expect(page.getByRole("button", { name: "Enviar pedido por WhatsApp" })).toBeEnabled({ timeout: 30_000 });
   await page.getByRole("button", { name: "Enviar pedido por WhatsApp" }).click();
   const popup = await popupPromise;
   await popup.waitForURL(/wa\.me/);

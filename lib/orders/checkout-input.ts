@@ -5,6 +5,11 @@ import { readPickupChoice } from "./pickup-window";
 export type CheckoutField = "nombre" | "telefono" | "correo" | "zona" | "direccion" | "punto" | "recoger";
 export type CheckoutErrors = Partial<Record<CheckoutField, string>>;
 
+/** POST /api/orders/whatsapp. The order number and receipt link go into the customer's WhatsApp message. */
+export type WhatsAppOrderResponse =
+  | { ok: true; saved: true; orderNumber: number; receiptPath: string }
+  | { ok: false; message?: string; errors?: CheckoutErrors };
+
 export type CheckoutInput = {
   nombre: string;
   telefono: string;

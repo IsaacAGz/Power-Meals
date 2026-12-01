@@ -3,7 +3,7 @@ import { consumePasswordReset, setPassword } from "@/lib/auth/reset-password";
 import { checkPassword } from "@/lib/auth/validation";
 import { migrateGuestCartToUser } from "@/lib/cart";
 import { getDb, schema } from "@/lib/db";
-import { claimWhatsAppOrder } from "@/lib/orders/whatsapp";
+import { claimGuestOrders } from "@/lib/orders/guest";
 import { hitRateLimit } from "@/lib/rate-limit";
 import { clientIp, isSameOrigin, readJsonBody } from "@/lib/request";
 import { getSession, revokeUserSessions, rotateSession } from "@/lib/session";
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   // Whoever was signed in with the old password (another device, an attacker) is signed out; only this browser stays.
   await revokeUserSessions(userId, session.id);
   await migrateGuestCartToUser(session.id, userId);
-  if (guestSessionId) await claimWhatsAppOrder(guestSessionId, userId);
+  if (guestSessionId) await claimGuestOrders(guestSessionId, userId);
   const redirectTo = user.role === "kitchen_staff" ? "/kitchen/dashboard" : "/cuenta";
   return Response.json({ ok: true, redirectTo } satisfies AuthResponse);
 }

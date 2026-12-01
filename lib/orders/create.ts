@@ -111,8 +111,11 @@ export async function createPendingOrder(input: PendingOrderInput) {
   return getDb().transaction((tx) => insertOrder(tx, input, "pending_payment"));
 }
 
-/** A placed WhatsApp order. It is not paid: paid_at stays null and the payment row stays pending. */
-export async function createWhatsAppOrder(input: PendingOrderInput & { userId: string }) {
+/**
+ * A placed WhatsApp order, by a customer or by a guest (userId null). It is not paid: paid_at stays null and the
+ * payment row stays pending. A customer's cart is cleared here; the route clears a guest's Redis cart.
+ */
+export async function createWhatsAppOrder(input: PendingOrderInput) {
   return getDb().transaction((tx) => insertOrder(tx, input, "ordered_whatsapp"));
 }
 

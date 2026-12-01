@@ -14,10 +14,7 @@ async function fillPickup(page: import("@playwright/test").Page) {
   return `${day.replace(/^(Hoy|Mañana), /, "")}, ${hours}`;
 }
 
-test("a guest builds plates and sends a written order to WhatsApp without creating one", async ({ page }) => {
-  // The database is reset once per run and other tests add orders, so compare against the count before this one.
-  const countOrders = async () => (await db().query("select count(*)::int as n from orders")).rows[0].n as number;
-  const ordersBefore = await countOrders();
+test("a guest passes Turnstile, and the order is saved and named in the WhatsApp message", async ({ page }) => {
   await page.goto("/pedido");
   await confirmPlate(page, { base: "Arroz", protein: "Pollo", price: "$139" });
   await confirmPlate(page, { base: "Camote", protein: "Salmón", price: "$214" });
@@ -28,12 +25,21 @@ test("a guest builds plates and sends a written order to WhatsApp without creati
   const pickup = await fillPickup(page);
   const message = await submitWhatsApp(page);
 
+  const orderNumber = Number(message.match(/quiero hacer el pedido #(\d+)\./)?.[1]);
+  expect(orderNumber).toBeGreaterThan(0);
   expect(message).toContain("Método: Recolección");
   expect(message).toContain("Punto: Otay");
   expect(message).toContain(`\nRecoger: ${pickup}\n`);
   expect(message).toContain("Pollo + arroz + veggies · Regular");
   expect(message).toContain("Total estimado: $353 MXN");
-  expect(await countOrders()).toBe(ordersBefore);
+
+  const { rows } = await db().query("select user_id, status from orders where order_number = $1", [orderNumber]);
+  expect(rows).toEqual([{ user_id: null, status: "ordered_whatsapp" }]);
+
+  await expect(page.getByText(`Guardamos tu pedido #${orderNumber}.`, { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Ver el estado de tu pedido" }).click();
+  await expect(page.getByText(`#${orderNumber}`).first()).toBeVisible();
+  await expect(page.getByText(pickup)).toBeVisible();
 });
 
 test("the order fields stay disabled until the page hydrates, so an early pick is not lost", async ({ page }) => {
@@ -93,8 +99,9 @@ test("a signed-in WhatsApp order is confirmed paid by the Otay kitchen and the r
   await signIn(kitchen, STAFF, "/kitchen/dashboard");
   await expect(kitchen.getByText("Cocina Otay")).toBeVisible();
   await expect(kitchen.getByText(`#${order.order_number}`)).toBeVisible();
-  await expect(kitchen.getByText(/^Recoger: \w{3} \d{1,2} \w{3}, \d{2}:\d{2} – \d{2}:\d{2}$/)).toBeVisible();
-  await kitchen.getByRole("button", { name: "Confirmar transferencia" }).click();
+  const card = kitchen.getByRole("listitem").filter({ has: kitchen.getByText(`Pedido #${order.order_number}`, { exact: true }) });
+  await expect(card.getByText(/^Recoger: \w{3} \d{1,2} \w{3}, \d{2}:\d{2} – \d{2}:\d{2}$/)).toBeVisible();
+  await card.getByRole("button", { name: "Confirmar transferencia" }).click();
   await expect.poll(async () => (await latestOrder(CUSTOMER.email))?.status).toBe("paid");
   await kitchen.close();
 

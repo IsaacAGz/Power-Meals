@@ -8,6 +8,18 @@ import { kitchenHours } from "@/lib/kitchens";
 import { pickupOptions, type PickupOptions } from "@/lib/orders/pickup-window";
 import { meal, seedCatalog } from "../fixtures/catalog";
 
+// The real widget loads Cloudflare's script; this one hands over a token when clicked.
+vi.mock("@/components/auth/TurnstileField", () => ({
+  turnstileSiteKey: () => "test-site-key",
+  TurnstileField: ({ onToken }: { onToken: (token: string) => void }) => (
+    <button type="button" onClick={() => onToken("pass")}>
+      Verificar
+    </button>
+  ),
+}));
+
+const SAVED = { ok: true, saved: true, orderNumber: 57, receiptPath: "/pedido/success?order_ref=abc" };
+
 // Monday 30 November 2026, 12:10 in Tijuana: Otay is open.
 const NOW = new Date("2026-11-30T20:10:00Z");
 const otayOptions = (plates: number, now = NOW) => pickupOptions(kitchenHours("otay")!, plates, now);
@@ -24,10 +36,11 @@ function stubFetch(order: Record<string, unknown>, options: PickupOptions = otay
 const orderCalls = (fetchMock: ReturnType<typeof stubFetch>) =>
   fetchMock.mock.calls.filter(([url]) => url === "/api/orders/whatsapp") as unknown as [string, RequestInit][];
 
-async function fillCustomer(user: ReturnType<typeof userEvent.setup>) {
+async function fillCustomer(user: ReturnType<typeof userEvent.setup>, { verify = true } = {}) {
   await user.type(screen.getByLabelText("Nombre"), "Mariana López");
   await user.type(screen.getByLabelText("Teléfono"), "664 123 4567");
   await user.selectOptions(screen.getByLabelText("Punto de recolección"), "otay");
+  if (verify) await user.click(screen.getByRole("button", { name: "Verificar" }));
 }
 
 const points = [
@@ -35,7 +48,7 @@ const points = [
   { slug: "zona-rio", name: "Zona Río", address: "" },
 ];
 
-function renderForm(cart = toCartView([resolveLine(seedCatalog(), meal(), 2)!])) {
+function renderForm(cart = toCartView([resolveLine(seedCatalog(), meal(), 2)!]), signedIn = false) {
   render(
     <CheckoutForm
       cart={cart}
@@ -43,7 +56,7 @@ function renderForm(cart = toCartView([resolveLine(seedCatalog(), meal(), 2)!]))
       points={points}
       prefill={{ name: "", email: "", phone: "" }}
       openpayEnabled={false}
-      signedIn={false}
+      signedIn={signedIn}
     />,
   );
   return userEvent.setup();
@@ -65,6 +78,7 @@ describe("CheckoutForm", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const user = renderForm();
+    await user.click(screen.getByRole("button", { name: "Verificar" }));
     await user.click(submit());
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByText("Escribe tu nombre.")).toBeTruthy();
@@ -74,6 +88,7 @@ describe("CheckoutForm", () => {
   it("refuses an empty cart", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const user = renderForm(emptyCartView());
+    await user.click(screen.getByRole("button", { name: "Verificar" }));
     await user.click(submit());
     expect(screen.getByText("Agrega al menos un platillo a tu pedido.")).toBeTruthy();
   });
@@ -81,7 +96,7 @@ describe("CheckoutForm", () => {
   it("stores the order, then opens WhatsApp with the written order", async () => {
     const popup = { opener: {}, location: { href: "" }, close: vi.fn() };
     vi.stubGlobal("open", vi.fn().mockReturnValue(popup));
-    const fetchMock = stubFetch({ ok: true, saved: false });
+    const fetchMock = stubFetch(SAVED);
 
     const user = renderForm();
     await fillCustomer(user);
@@ -91,18 +106,54 @@ describe("CheckoutForm", () => {
 
     const [url, init] = orderCalls(fetchMock)[0];
     expect(url).toBe("/api/orders/whatsapp");
-    expect(JSON.parse(init.body as string)).toMatchObject({ nombre: "Mariana López", metodo: "recoleccion", punto: "otay", recoger: "asap" });
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      nombre: "Mariana López",
+      metodo: "recoleccion",
+      punto: "otay",
+      recoger: "asap",
+      turnstileToken: "pass",
+    });
     expect(popup.opener).toBeNull();
     const text = decodeURIComponent(new URL(popup.location.href).searchParams.get("text") ?? "");
     expect(popup.location.href).toMatch(/^https:\/\/wa\.me\/16196001137/);
     expect(text).toContain("Punto: Otay\nRecoger: Lo antes posible");
     expect(text).toContain("2 x Pollo + arroz + veggies · Regular");
+    expect(text).toMatch(/^Hola Power Meals, quiero hacer el pedido #57\./);
+
+    expect(screen.getByText("Guardamos tu pedido #57.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Ver el estado de tu pedido" }).getAttribute("href")).toBe("/pedido/success?order_ref=abc");
+  });
+
+  it("keeps a guest from sending before Turnstile hands over a token, and asks for a new one after each send", async () => {
+    vi.stubGlobal("open", vi.fn().mockReturnValue({ opener: {}, location: { href: "" }, close: vi.fn() }));
+    const fetchMock = stubFetch(SAVED);
+    const user = renderForm();
+    await fillCustomer(user, { verify: false });
+    await screen.findByRole("radio", { name: "Lo antes posible" });
+
+    expect(submit()).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Verificar" }));
+    expect(submit()).toHaveProperty("disabled", false);
+    await user.click(submit());
+    expect(orderCalls(fetchMock)).toHaveLength(1);
+    expect(submit()).toHaveProperty("disabled", true);
+  });
+
+  it("sends a signed-in order without Turnstile", async () => {
+    vi.stubGlobal("open", vi.fn().mockReturnValue({ opener: {}, location: { href: "" }, close: vi.fn() }));
+    const fetchMock = stubFetch(SAVED);
+    const user = renderForm(undefined, true);
+    expect(screen.queryByRole("button", { name: "Verificar" })).toBeNull();
+    await fillCustomer(user, { verify: false });
+    await screen.findByRole("radio", { name: "Lo antes posible" });
+    await user.click(submit());
+    expect(JSON.parse(orderCalls(fetchMock)[0][1].body as string)).not.toHaveProperty("turnstileToken");
   });
 
   it("schedules a day and window and writes it in the message", async () => {
     const popup = { opener: {}, location: { href: "" }, close: vi.fn() };
     vi.stubGlobal("open", vi.fn().mockReturnValue(popup));
-    const fetchMock = stubFetch({ ok: true, saved: false });
+    const fetchMock = stubFetch(SAVED);
 
     const user = renderForm();
     await fillCustomer(user);

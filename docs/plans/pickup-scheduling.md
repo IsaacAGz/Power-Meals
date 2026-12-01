@@ -18,7 +18,7 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 
 ## Phases
 
-### Phase 1 — pickup windows on orders (built on branch `pickup-windows`)
+### Phase 1 — pickup windows on orders (merged)
 - `orders.pickup_window_start` / `pickup_window_end` (both null = ASAP).
 - `lib/orders/pickup-window.ts`: windows, the check, labels. Pure, shared by browser and server.
 - `GET /api/pickup-windows?punto=&platos=`; `POST /api/orders/whatsapp` and `/api/checkout` validate `recoger` ("asap" or a window start).
@@ -27,7 +27,7 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 - Kitchen board shows the pickup time and sorts by it; the printed ticket gets an optional `pickup` line; `/historial` and the receipt show it.
 - Owner task: submit the phase 4 WhatsApp template to Meta.
 
-### Phase 2 — guest orders saved when sent
+### Phase 2 — guest orders saved when sent (built on branch `guest-orders`)
 - Guest WhatsApp orders are inserted as `ordered_whatsapp` (unpaid) on send; cart cleared.
 - Turnstile on the guest send; 3 guest orders per hour per IP and per phone.
 - Message starts with "Pedido #123"; after sending, the page shows the number and the receipt link.

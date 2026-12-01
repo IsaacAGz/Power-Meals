@@ -2,10 +2,17 @@
 
 import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
-import { CircleNotch, CreditCard, WarningCircle, WhatsappLogo } from "@phosphor-icons/react";
+import { CheckCircle, CircleNotch, CreditCard, WarningCircle, WhatsappLogo } from "@phosphor-icons/react";
+import { TurnstileField, turnstileSiteKey } from "@/components/auth/TurnstileField";
 import type { CartView } from "@/lib/cart/view";
 import { formatCents, groupNames } from "@/lib/format";
-import { validateCheckout, type CheckoutErrors, type CheckoutField, type CheckoutInput } from "@/lib/orders/checkout-input";
+import {
+  validateCheckout,
+  type CheckoutErrors,
+  type CheckoutField,
+  type CheckoutInput,
+  type WhatsAppOrderResponse,
+} from "@/lib/orders/checkout-input";
 import { ASAP, formatPickup, type PickupOptions } from "@/lib/orders/pickup-window";
 import { buttonPrimary, inputBase, inputClass, textLink } from "@/lib/ui";
 import { buildOrderMessage, buildWhatsAppUrl } from "@/lib/whatsapp";
@@ -16,6 +23,8 @@ export type ZoneOption = { slug: string; name: string; days: string };
 export type PointOption = { slug: string; name: string; address: string };
 
 type Pending = "openpay" | "whatsapp" | null;
+
+export type SentOrder = { orderNumber: number; receiptPath: string };
 
 export function CheckoutForm({
   cart,
@@ -36,7 +45,7 @@ export function CheckoutForm({
   initialPoint?: string;
   openpayEnabled: boolean;
   signedIn: boolean;
-  onWhatsApp?: (result: { saved: boolean }) => void;
+  onWhatsApp?: (order: SentOrder) => void;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const [input, setInput] = useState<CheckoutInput>({
@@ -51,6 +60,13 @@ export function CheckoutForm({
     recoger: ASAP,
   });
   const [pickupOptions, setPickupOptions] = useState<PickupOptions | null>(null);
+  const [sent, setSent] = useState<SentOrder | null>(null);
+  // Guests pass Turnstile before a WhatsApp order is stored. A token works once, so the widget renews after each send.
+  const needsTurnstile = !signedIn;
+  const siteKey = turnstileSiteKey();
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileKey, setTurnstileKey] = useState(0);
+  const whatsAppBlocked = needsTurnstile && !turnstileToken;
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState<Pending>(null);
@@ -109,9 +125,13 @@ export function CheckoutForm({
       const response = await fetch("/api/orders/whatsapp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
+        body: JSON.stringify(needsTurnstile ? { ...input, turnstileToken } : input),
       });
-      const data = (await response.json()) as { ok: boolean; saved?: boolean; message?: string; errors?: CheckoutErrors };
+      if (needsTurnstile) {
+        setTurnstileToken("");
+        setTurnstileKey((key) => key + 1);
+      }
+      const data = (await response.json()) as WhatsAppOrderResponse;
       if (!data.ok) {
         popup?.close();
         setErrors(data.errors ?? {});
@@ -120,10 +140,13 @@ export function CheckoutForm({
         return;
       }
 
-      onWhatsApp?.({ saved: data.saved === true });
+      const order = { orderNumber: data.orderNumber, receiptPath: data.receiptPath };
+      setSent(order);
+      onWhatsApp?.(order);
       const zone = zones.find((row) => row.slug === input.zona);
       const point = points.find((row) => row.slug === input.punto);
       const text = buildOrderMessage({
+        pedido: data.orderNumber,
         nombre: input.nombre.trim(),
         telefono: input.telefono.trim(),
         metodo: input.metodo,
@@ -200,7 +223,7 @@ export function CheckoutForm({
                 ? "Con este correo puedes guardar el pedido en una cuenta después de pagar."
                 : signedIn
                   ? "Este pedido se guarda en tu cuenta al enviarlo."
-                  : "Si inicias sesión después, guardamos el pedido en tu cuenta."
+                  : "Si inicias sesión en este navegador, el pedido pasa a tu cuenta. Con correo te avisamos cuando confirmemos tu pago."
             }
           >
             {(props) => (
@@ -346,6 +369,28 @@ export function CheckoutForm({
         )}
       </FormField>
 
+      {needsTurnstile &&
+        (siteKey ? (
+          <TurnstileField key={turnstileKey} onToken={setTurnstileToken} />
+        ) : (
+          <p className="text-sm font-medium text-danger">
+            No podemos recibir pedidos sin cuenta en este momento. Inicia sesión para enviar tu pedido.
+          </p>
+        ))}
+
+      {sent && (
+        <div role="status" className="flex items-start gap-3 rounded-frame border border-ink bg-paper p-5 text-[15px]">
+          <CheckCircle weight="bold" className="mt-0.5 size-5 shrink-0" aria-hidden />
+          <p>
+            <span className="font-semibold">Guardamos tu pedido #{sent.orderNumber}.</span> Envía el mensaje en WhatsApp
+            para recibir los datos de pago.{" "}
+            <Link href={sent.receiptPath} className={textLink}>
+              Ver el estado de tu pedido
+            </Link>
+          </p>
+        </div>
+      )}
+
       <div className="flex flex-col gap-4 rounded-frame border border-line-strong bg-paper p-5 sm:p-6">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -364,7 +409,11 @@ export function CheckoutForm({
               {pending === "openpay" ? "Abriendo Openpay" : "Pagar con Openpay"}
             </button>
           ) : (
-            <button type="submit" disabled={pending === "whatsapp" && !whatsAppUrl} className={`${buttonPrimary} sm:min-w-[260px]`}>
+            <button
+              type="submit"
+              disabled={(pending === "whatsapp" && !whatsAppUrl) || whatsAppBlocked}
+              className={`${buttonPrimary} sm:min-w-[260px]`}
+            >
               {pending === "whatsapp" && !whatsAppUrl ? (
                 <CircleNotch weight="bold" className="size-5 motion-safe:animate-spin" aria-hidden />
               ) : (
@@ -389,7 +438,12 @@ export function CheckoutForm({
         )}
         <div className="border-t border-line pt-4 text-[15px]">
           {openpayEnabled && (
-            <button type="button" onClick={() => void sendWhatsApp()} className={`${textLink} inline-flex items-center gap-1.5`}>
+            <button
+              type="button"
+              onClick={() => void sendWhatsApp()}
+              disabled={whatsAppBlocked}
+              className={`${textLink} inline-flex items-center gap-1.5 disabled:opacity-60`}
+            >
               <WhatsappLogo weight="bold" className="size-4" aria-hidden />
               ¿Prefieres pagar por WhatsApp?
             </button>

@@ -37,8 +37,9 @@ async function watchPage(page: Page) {
 async function visit(page: Page, problems: string[], path: string) {
   const response = await page.goto(path);
   expect(response?.status(), path).toBeLessThan(400);
-  // Hydrated: the order fieldset and the auth forms stay disabled until React takes over.
-  await page.waitForLoadState("networkidle");
+  // Not "networkidle": the Turnstile widget on /pedido, /registro and /recuperar keeps talking to Cloudflare.
+  await page.waitForLoadState("load");
+  await page.waitForTimeout(1_000);
   expect(problems, path).toEqual([]);
 }
 

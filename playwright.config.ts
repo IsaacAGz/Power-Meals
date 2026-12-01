@@ -44,8 +44,9 @@ export default defineConfig({
       WHATSAPP_TEMPLATE_NAME: "",
       OPENPAY_MERCHANT_ID: "",
       OPENPAY_PRIVATE_KEY: "",
-      NEXT_PUBLIC_TURNSTILE_SITE_KEY: "",
-      TURNSTILE_SECRET_KEY: "",
+      // Cloudflare's always-pass test keys: guest orders and registration need a token.
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
+      TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA",
       CONTACT_EMAIL_TO: "",
       NEXT_PUBLIC_SENTRY_DSN: "",
       SENTRY_AUTH_TOKEN: "",

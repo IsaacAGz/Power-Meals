@@ -7,7 +7,7 @@ It runs, in order:
 1. HTTPS through CloudFront, CSP and HSTS headers, HTTP redirects to HTTPS, `/api/health` closed from outside.
 2. Register `run-<time>@smoke.powermealstj.com` (you submit this form, see below), sign-in refused before confirming, open the confirmation email, land signed in.
 3. Sign out and back in.
-4. Guest WhatsApp order: the message names the kitchen, nothing is stored.
+4. Guest order (you place it, signed out, with a `guest-<time>@smoke.powermealstj.com` email): it shows on the kitchen board with its pickup time, the kitchen confirms the transfer, the "Pedido #N pagado" email reaches that address, and the order is moved through to delivered.
 5. Signed-in WhatsApp order: it shows in `/historial`, the receipt says the transfer is pending.
 6. The kitchen account confirms the transfer, the "Pedido #N pagado" email arrives, its receipt link says paid, then the order is moved through to delivered.
 7. Password reset from the email (you submit the request); the old password stops working.
@@ -71,7 +71,7 @@ SMOKE_STAFF_PASSWORD=...
 npm run smoke
 ```
 
-Registration and the password-reset request are behind Turnstile, which refuses any browser a test drives, so the suite hands those two forms to you: it prints the name, email and password to use, you submit the form in your own browser, and it waits up to four minutes for the email and carries on. Everything else runs by itself. The test browser is visible; set `SMOKE_HEADLESS=1` to hide it. A failed step skips the rest; the trace is in `test-results/smoke/` (`npx playwright show-trace <file>`).
+Registration, the password-reset request and guest orders are behind Turnstile, which refuses any browser a test drives, so the suite hands those three forms to you: it prints what to fill in, you submit the form in your own browser, and it waits up to four minutes for the email (or, for the guest order, for the order to show on the kitchen board) and carries on. Place the guest order signed out, for example in a private window; you don't need to send the WhatsApp message it opens. Everything else runs by itself. The test browser is visible; set `SMOKE_HEADLESS=1` to hide it. A failed step skips the rest; the trace is in `test-results/smoke/` (`npx playwright show-trace <file>`).
 
 ## Cleaning up
 
