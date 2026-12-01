@@ -25,6 +25,7 @@ STAFF_PASSWORD=... npm run user:create-staff -- --email <email> --name <name> --
 
 npm run kitchen:dispatch    # retry the kitchen_dispatches outbox (SQS)
 npm run orders:notify       # retry the order_notifications outbox (email / WhatsApp)
+npm run orders:expire       # cancel unpaid WhatsApp orders past orders.payment_due_at
 npm run email:test -- <to>  # SES status (sandbox, identity, DKIM) and one sample paid-order email
 npm run ops:watchdog        # report failed/stuck outbox rows and stale paid orders (alert.* logs + heartbeat)
 npm run smoke:cleanup -- smoke.powermealstj.com [--yes]   # delete smoke-suite customers and orders
@@ -60,7 +61,7 @@ npx playwright test e2e/ordering.spec.ts --project desktop
 - `drizzle/` — SQL migrations generated from `lib/db/schema.ts` by `npm run db:generate`.
 - `packages/print-daemon/` — separate Node package (own `package.json`) that consumes the SQS queue and prints 80mm tickets for one kitchen.
 - `scripts/` — CLI entry points behind the npm scripts above.
-- `deploy/`, `docs/ec2-setup.md` — EC2 deployment (systemd, nginx), SQS printing setup, and backups and restore (section 11). `scripts/deploy.sh` deploys on the server into `/srv/power-meals/releases/` with a `current` symlink and handles rollback; migrations run before the switch, so they must stay compatible with the release still running.
+- `deploy/`, `docs/ec2-setup.md` — EC2 deployment (systemd, nginx), SQS printing setup, backups and restore (section 11), and the cutover to the live domain (section 12). Current launch state and how the launch is run (the owner runs AWS and server commands) are at the top of `PLAN.md`. `scripts/deploy.sh` deploys on the server into `/srv/power-meals/releases/` with a `current` symlink and handles rollback; migrations run before the switch, so they must stay compatible with the release still running.
 
 ## Observability
 
