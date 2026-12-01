@@ -68,6 +68,7 @@ test("the order fields stay disabled until the page hydrates, so an early pick i
 
 test("a suggested plate fills the open row without adding it", async ({ page }) => {
   await page.goto("/pedido");
+  await page.getByRole("button", { name: "Ver platillos sugeridos" }).click();
   await page.getByRole("button", { name: /Pollo \+ camote \+ veggies/ }).click();
   await expect(page.getByLabel("Base")).toHaveValue("camote");
   await expect(page.getByLabel("Proteína")).toHaveValue("pollo");
