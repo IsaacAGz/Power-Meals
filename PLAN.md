@@ -1,6 +1,6 @@
 # Power Meals — remaining work
 
-The retail app is built and running locally. This file is what is left before and after the production launch on EC2. [`power-meals.md`](./power-meals.md) is the portfolio brief for the current app. `power-meals-v2.md` is the original build prompt. [`.cursor/rules/application.mdc`](./.cursor/rules/application.mdc) is the runtime model. Server steps are in [`docs/ec2-setup.md`](./docs/ec2-setup.md). When they disagree, follow the code.
+The retail app is built and live on staging (EC2 behind CloudFront). This file is what is left before and after the production cutover to `powermealstj.com`. [`power-meals.md`](./power-meals.md) is the portfolio brief for the current app. `power-meals-v2.md` is the original build prompt. [`.cursor/rules/application.mdc`](./.cursor/rules/application.mdc) is the runtime model. Server steps are in [`docs/ec2-setup.md`](./docs/ec2-setup.md). When they disagree, follow the code.
 
 ## Launch status (2026-11-30)
 
@@ -11,7 +11,7 @@ The retail app is built and running locally. This file is what is left before an
 - The project owner runs every AWS console click, CloudShell command and server command, then pastes the output back. An agent working on this never has AWS or server access. Give exact commands, one per code block. Multi-line pastes into the Session Manager shell got mangled, so avoid `\` continuations.
 - There are two shells. Use **CloudShell** (`~ $`, us-west-2) for `aws` commands that touch IAM, S3 setup, CloudWatch, DLM or EC2. Use the **server shell** (Session Manager, `ssm-user@ip-172-31-46-240`) for everything on the box. The instance role can't read IAM. `ssm-user` needs `sudo journalctl` to see unit logs.
 - Secrets (the `.env` values, passwords, the pepper, the Cloudflare token, Healthchecks ping URLs) never go into chat or the repo. The owner edits `/srv/power-meals/shared/.env` with `sudo nano`.
-- Deploys: in the server shell, run `sudo /srv/power-meals/current/scripts/deploy.sh` (rollback: `… deploy.sh rollback`). It deploys `origin/main`, so push first. Releases live in `/srv/power-meals/releases/`. `00004` (commit `5aab22a`) is current.
+- Deploys: in the server shell, run `sudo /srv/power-meals/current/scripts/deploy.sh` (rollback: `… deploy.sh rollback`). It deploys `origin/main`, so push first. Releases live in `/srv/power-meals/releases/`. The current one was built from `998ee60` on 2026-11-30 (pickup scheduling, phases 1–3); `deploy.sh list` shows its number.
 - Code and doc changes go on a branch in a worktree, because another session uses the main checkout. Push only when the owner says so.
 
 ### What is running
@@ -25,7 +25,7 @@ The retail app is built and running locally. This file is what is left before an
 | CloudFront | Distribution `E38E2EYH5KY1NS` on the **Pro flat-rate plan** ($15/month, ten behaviors at most). Alternate name: `staging` only. Five behaviors, as in [section 9](./docs/ec2-setup.md#9-cloudfront-behaviors) |
 | Origin certificate | Let's Encrypt via the Cloudflare DNS challenge, for the root domain, `www`, `origin` and `staging`. Expires 2027-02-26; the renewal dry run passed |
 | Security group | 443 only, from the prefix list `com.amazonaws.global.cloudfront.origin-facing`. No port 80 rule: that prefix list counts as about 55 of the 60 rules a group allows |
-| Timers | `notify`, `watchdog`, `cloudfront-ips` and `backup` are installed. `dispatch` is not installed, because there are no printers or SQS queue yet |
+| Timers | `notify`, `expire`, `watchdog`, `cloudfront-ips` and `backup` are installed. `dispatch` is not installed, because there are no printers or SQS queue yet |
 | Staff | `cocina.{otay,plazario,plazamonarca,elpunto}@powermealstj.com` |
 | `.env` | `NEXT_PUBLIC_SITE_URL` is still the staging URL and `NEXT_PUBLIC_SENTRY_ENVIRONMENT=staging`. Both change at the cutover |
 | Logs and alarms | Log groups `/power-meals/app` (30 days) and `/power-meals/nginx-error` (14 days). Alarms `power-meals-{errors,watchdog,disk,memory}` go to SNS `power-meals-alerts` (email confirmed) |
@@ -39,6 +39,25 @@ The retail app is built and running locally. This file is what is left before an
 - **Clearing rate-limit counters:** `redis-cli -u` fails with WRONGPASS. Delete the `ratelimit:*` keys with a short `tsx` script that uses `getRedis()` from the app instead.
 - **CloudFront's default behavior must allow all methods.** With GET/HEAD only, it answers POSTs with 403 "only cachable requests".
 - **Smoke data** is removed with `npm run smoke:cleanup -- smoke.powermealstj.com --yes` on the server. Real test accounts created by hand are deleted with SQL, together with their orders.
+
+### Order scheduling (deployed to staging 2026-11-30)
+
+Plan and phases: [`docs/plans/pickup-scheduling.md`](./docs/plans/pickup-scheduling.md). Phases 1–3 are on `main` and on the staging server:
+
+- **Pickup windows.** ASAP (up to 6 plates, while the kitchen is open) or a 1-hour window from 2 hours out (up to 6 plates) or 24 hours out (7–30 plates), up to 7 days ahead. Over 30 plates: WhatsApp. The time is in the customer's WhatsApp message, on the kitchen board (sorted by it), on the ticket, the receipt and `/historial`.
+- **Guest orders are saved when sent,** behind Turnstile and 3 per hour per IP and per phone. The message names the order number, and the checkout links the receipt. Signing in on that browser attaches the order to the account.
+- **Capacity and unpaid orders.** 30 plates per kitchen per window; unpaid orders count until their payment is due (sent + 2 h, or window start − 1 h if earlier). Staff can cancel an unpaid order from its card; the `expire` timer (every 5 minutes, Healthchecks.io check green) cancels overdue ones.
+
+Decisions:
+
+- **The customer gets the receipt link only once the payment is confirmed:** the paid-order email, or the WhatsApp template for orders without an email. A phone-only guest also sees it on the checkout right after sending, and nowhere else until then.
+- **Cancellations send nothing.** If a customer asks, kitchen staff tell them on WhatsApp. The receipt of a cancelled order says it was cancelled for lack of payment.
+
+Still to do:
+
+- [ ] Rerun `npm run smoke` against staging. The guest order is now a hand-off: the suite prints what to fill in and waits for the order on the kitchen board
+- [ ] Phase 4: when Meta approves `pedido_pagado_recoger` (submitted 2026-11-30, in review), add the pickup time to the paid-order WhatsApp message and email, then switch `WHATSAPP_TEMPLATE_NAME`. See [WhatsApp template](#whatsapp-template)
+- [ ] Phase 5: remove the old guest snapshot claim (`whatsapp:order:{sessionId}`) one release after phase 2
 
 ### Open items (none of them block the cutover)
 
@@ -54,10 +73,11 @@ The retail app is built and running locally. This file is what is left before an
 - [x] Platform: Next.js on Node, PostgreSQL, Redis sessions, Drizzle schema and seed
 - [x] Customer auth, `/cuenta`, `/historial`, kitchen staff role
 - [x] Accounts: email confirmation before first sign-in, Turnstile on registration and reset requests, password reset by email link
-- [x] Catalog, cart, guest checkout, WhatsApp order ingestion (`ordered_whatsapp`, not paid)
-- [x] Pedido: pickup only at the four kitchens (delivery shown disabled and rejected), Arma tu platillo one confirmed row at a time, plantillas fill the open row
+- [x] Catalog, cart, guest checkout, WhatsApp order ingestion (`ordered_whatsapp`, not paid). Guest orders are saved when sent, behind Turnstile and per-IP and per-phone limits
+- [x] Pedido: pickup only at the four kitchens (delivery shown disabled and rejected), Arma tu platillo one confirmed plate at a time, the cart only under "Tu pedido", suggested plates behind "Ver platillos sugeridos"
+- [x] Pickup time: ASAP or a 1-hour window, 30 plates per kitchen per window, payment deadlines, staff cancel and the `orders:expire` timer
 - [x] Openpay checkout and webhook code, kept off until [Openpay](#openpay)
-- [x] Kitchen dashboard, facility-scoped, 10s poll
+- [x] Kitchen dashboard, facility-scoped, 10s poll, sorted by pickup time, "Cancelar" on unpaid orders
 - [x] Kitchen ticket outbox and print daemon. A real AWS queue has not been exercised; see [Real kitchen queue](#real-kitchen-queue)
 - [x] Receipt tracker at `/pedido/success?order_ref=`
 - [x] One message when an order first becomes Pagado: email if the order has an address, otherwise WhatsApp. Later kitchen steps send nothing
@@ -81,7 +101,7 @@ Launch takes WhatsApp orders with a bank transfer. Card payment, the WhatsApp Cl
 ### Accounts and AWS console
 
 - [x] Sentry project and DSN
-- [x] Healthchecks.io: `notify-timer`, `dispatch-timer`, `watchdog`, `backup`, and the printer checks `printer-zona-rio` (Plaza Río), `printer-otay`, `printer-monarca` and `printer-punto` (El Punto). They stay in the "new" state, which does not alert, until the server or the kitchen PC first pings them
+- [x] Healthchecks.io: `notify-timer`, `dispatch-timer`, `watchdog`, `backup`, the unpaid-order expiry check (added 2026-11-30, green), and the printer checks `printer-zona-rio` (Plaza Río), `printer-otay`, `printer-monarca` and `printer-punto` (El Punto). They stay in the "new" state, which does not alert, until the server or the kitchen PC first pings them
 - [x] UptimeRobot account, alert email verified 2026-11-24 (monitors are added at launch)
 - [x] SES: `powermealstj.com` verified, sending from `pedidos@powermealstj.com` in `us-west-2`, production access. Confirmed 2026-11-16 by `npm run email:test` to an unverified inbox
 - [x] Cloudflare Turnstile widget for `powermealstj.com` (subdomains included) and `localhost`; keys go into the server `.env`
@@ -168,7 +188,12 @@ The Cloud API sender is in [`lib/whatsapp-cloud.ts`](./lib/whatsapp-cloud.ts). I
 - `WHATSAPP_PHONE_NUMBER_ID` (the phone number id from Meta, not the display number)
 - `WHATSAPP_TEMPLATE_NAME`
 
-Wait until Meta approves one Spanish (`es_MX`) utility template. Body variables, in order: first name, order number, receipt link. A 10-digit Mexican number is sent as `52` plus those digits. Orders that have an email still get email only. Do not use the `wa.me` link to message the customer.
+Two Spanish (`es_MX`) utility templates exist in Meta:
+
+- `pedido_pagado` (Active). Body variables, in order: first name, order number, receipt link. This is what the code sends today.
+- `pedido_pagado_recoger` (submitted 2026-11-30, in review): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}". Variables: first name, order number, pickup time, receipt link. Phase 4 of the scheduling plan sends it; switch `WHATSAPP_TEMPLATE_NAME` only with that release.
+
+A 10-digit Mexican number is sent as `52` plus those digits. Orders that have an email still get email only. This paid-order message is the only one the app sends a customer; cancellations send nothing. Do not use the `wa.me` link to message the customer.
 
 ### Real kitchen queue
 

@@ -6,7 +6,7 @@ The runtime model for anyone changing the code is [`.cursor/rules/application.md
 
 ## One-line summary
 
-Spanish-language ordering site for a Tijuana meal-prep kitchen. Customers build plates or pick weekly packages, then place an order that the kitchen tracks. Live checkout is WhatsApp plus a bank transfer. Accounts, a kitchen dashboard, and a receipt tracker are part of the site. Card checkout is built and stays off.
+Spanish-language ordering site for a Tijuana meal-prep kitchen. Customers build plates or pick weekly packages, choose a pickup time, then place an order that the kitchen tracks. Live checkout is WhatsApp plus a bank transfer. Accounts, a kitchen dashboard, and a receipt tracker are part of the site. Card checkout is built and stays off.
 
 ## Role
 
@@ -32,7 +32,7 @@ There is still no card charge on the live path, and no WhatsApp Business message
 | `/ubicaciones` | Map of the four kitchens. Choosing one flies the map there. Pickup at checkout uses these same kitchens. |
 | `/proyectos` | Partners: Casa Toro (cabin rentals) and Carreta 22 (restaurants), each with its logo and web or Instagram links, plus a call to `/contacto` for gyms, offices, and events. |
 | `/contacto` | Requests from gyms (become a public pickup point), offices (a plan for a team), and catering. The form emails the request to the business through SES. |
-| `/pedido` | Plate builder, suggested plates, POWER packages, cart, and checkout. |
+| `/pedido` | Plate builder, suggested plates, POWER packages, cart, pickup time, and checkout. |
 | `/pedido/success`, `/pedido/cancel` | Sessionless receipt by `order_ref`. The success page shows each kitchen step and polls until the order is completed or cancelled. |
 | `/ingresar`, `/registro`, `/cuenta`, `/historial` | Customer sign-in, registration, profile, and order history. |
 | `/verificar` | Email confirmation link. Opening it signs the person in. |
@@ -46,25 +46,27 @@ Shared chrome: sticky header (Power Meals wordmark, nav, persistent "Pedir" butt
 
 The sellable catalog is not a list of fixed dishes. It is proteins, carb bases, portion sizes, suggested plates, and two package families, POWER Chicken and POWER Mix. Prices are integer cents in PostgreSQL. Checkout recomputes them on the server. The total shown in the browser is a preview.
 
-A plate is base, protein, tamaño (Regular or Plus), estilo (Balanceado or Doble carb), and salsa (Roja or Verde). A new row opens with Regular, Balanceado, and Roja already selected. Confirmar stays disabled until base and protein are chosen too. Confirming adds one cart line at quantity 1 and leaves a new empty row underneath. A confirmed plate can change quantity (1–20) or be removed. The cart holds at most 30 lines.
+A plate is base, protein, tamaño (Regular or Plus), estilo (Balanceado or Doble carb), and salsa (Roja or Verde). The builder opens with Regular, Balanceado, and Roja already selected. Confirmar stays disabled until base and protein are chosen too. Confirming adds one cart line at quantity 1, clears the builder, and says "Listo, está en tu pedido." with a link down to the cart. The cart appears once, under "Tu pedido": a plate can change quantity (1–20) or be removed there. The cart holds at most 30 lines.
 
-Suggested plates sit under the builder. A few stay visible. The rest are behind "Ver más platillos," which expands with a height animation and a fade so the hidden rows do not cut off hard. Category chips above them (Pollo, Res, Pescado, Alto en proteína, Alto en carbohidrato, Bajo en calorías) narrow the list to one category and show all of its plates. Choosing one fills the open row. It does not add a line by itself. Packages stay on their own tab: 6, 10, or 15 meals, Regular or Plus. The customer fills one as combinations: a plate (picked from the suggestions or built from protein, base, style and salsa) and how many of the meals it covers, with "Llenar todas con" for a single plate. Premium proteins show their per-meal difference in the dropdowns, and the package cannot be added until the combinations add up to the meal count. A package is one priced header plus a slot per meal.
+Suggested plates are hidden until "Ver platillos sugeridos." Then category chips (Pollo, Res, Pescado, Alto en proteína, Alto en carbohidrato, Bajo en calorías) narrow the list. Choosing one fills the builder. It does not add a line by itself. Packages stay on their own tab: 6, 10, or 15 meals, Regular or Plus. The customer fills one as combinations: a plate (picked from the suggestions or built from protein, base, style and salsa) and how many of the meals it covers, with "Llenar todas con" for a single plate. Premium proteins show their per-meal difference in the dropdowns, and the package cannot be added until the combinations add up to the meal count. A package is one priced header plus a slot per meal.
 
 Checkout is pickup only, at the four kitchens on the map: Plaza Río, Otay, Plaza Monarca, and El Punto. Each location card on `/ubicaciones` shows the address, the weekly hours, and a "Cómo llegar" link to Google Maps. "Entrega a domicilio" is visible and disabled. A posted delivery is rejected. The order is assigned to the kitchen of the pickup point.
 
+Every order also has a pickup time: "Lo antes posible" or a 1-hour window inside the kitchen's hours, from today through seven days ahead, in Tijuana time. Up to 6 plates can be ASAP while the kitchen is open, or scheduled from 2 hours out. 7 to 30 plates need 24 hours' notice. Larger orders are arranged on WhatsApp. Each kitchen takes 30 plates per window; full windows are not offered, and an ASAP order counts against the hour it was sent in. The server builds the options and checks the choice again when the order is saved, under a per-kitchen lock, so two customers cannot both take a window's last plates.
+
 Two ways an order is born:
 
-- **Logged in, WhatsApp.** One transaction writes the order, frozen line items, a pending payment, and the first status event. Status is `ordered_whatsapp`. The cart is cleared. This is not paid and does not print.
-- **Guest, WhatsApp.** Nothing is inserted. The checkout body is stored on that browser's session. Login or register on the same browser claims it, re-prices it, and inserts the order. A login on another device does not see it. If a line no longer resolves, the snapshot is dropped and the cart stays.
+- **WhatsApp.** One transaction writes the order, frozen line items, a pending payment, and the first status event. Status is `ordered_whatsapp`. The cart is cleared. This is not paid and does not print. The customer's message names the order number ("quiero hacer el pedido #57") and the pickup time, and the checkout shows a link to the receipt.
+- **Guest, WhatsApp.** The same order without an account, saved when sent. Guests pass Cloudflare Turnstile, and each IP and each phone number can send three an hour. Signing in on the same browser attaches the order to the account.
 - **Card, only when Openpay is configured.** Status starts at `pending_payment`. The webhook re-fetches the charge. The first verified success sets `paid` and clears the cart. A WhatsApp order is never marked paid from that webhook. `POST /api/checkout` returns 503 while the keys are unset. Home, menu, footer, and the order page keep the transfer copy until both keys are set.
 
-After a WhatsApp order, only a staff action moves it to paid. The path is `ordered_whatsapp` → `paid` → `preparing` → `ready` → `completed`. The customer sees the same steps on `/historial` and on the receipt link, without the phone number.
+After a WhatsApp order, only a staff action moves it to paid. Payment is due 2 hours after sending, or 1 hour before the pickup window if that is earlier. An unpaid order holds its plates until then; after that a timer cancels it, and staff can cancel it from the board sooner. A cancellation sends no message: staff tell the customer if asked, and the receipt says the order was cancelled for lack of payment. The path is `ordered_whatsapp` → `paid` → `preparing` → `ready` → `completed`. The customer sees the same steps on `/historial` and on the receipt link, without the phone number.
 
-The first transition to `paid` writes one notification and one kitchen ticket in that same transaction. Email is used when the order has an address; otherwise WhatsApp. Later steps send nothing. If the mail sender or the queue is unset, the row is stored as `skipped`, and turning the channel on later does not message or print those old orders.
+The first transition to `paid` writes one notification and one kitchen ticket in that same transaction. That message is how the customer gets the receipt link: by email when the order has an address, otherwise by WhatsApp. Later steps send nothing. If the mail sender or the queue is unset, the row is stored as `skipped`, and turning the channel on later does not message or print those old orders.
 
 ## Accounts
 
-Passwords are Argon2id with a server-side pepper, minimum 10 characters. The session cookie is HttpOnly and SameSite=Strict and holds only the session id. Redis stores the session, the guest cart, and a guest WhatsApp snapshot, and slides them together.
+Passwords are Argon2id with a server-side pepper, minimum 10 characters. The session cookie is HttpOnly and SameSite=Strict and holds only the session id. Redis stores the session, the guest cart, and the guest's order ids, and slides them together.
 
 Public registration requires a Cloudflare Turnstile token. A missing or failed token does not create a user. A new account is not signed in. Redis holds a single-use confirm link for 24 hours, and Amazon SES sends it. If the sender is unset or the send fails, the new user row is not kept. Login with the right password before the link is opened tells them to confirm. A wrong password stays a generic error. Opening the link marks the email confirmed and signs them in.
 
@@ -74,9 +76,9 @@ Kitchen staff are a separate role, tied to one facility. Public registration cre
 
 ## Kitchen
 
-`/kitchen/dashboard` loads only the staff member's facility. It polls every 10 seconds, pauses while the tab is hidden, and rolls back an optimistic status change the server rejects. The client sends the expected current status so a double click cannot skip a step. Staff see phone, fulfillment, notes, grams, style, and salsa. A new order plays a short chime and shows a "Nuevo" badge. It is a web page, so it runs on a tablet or phone browser.
+`/kitchen/dashboard` loads only the staff member's facility. It polls every 10 seconds, pauses while the tab is hidden, and rolls back an optimistic status change the server rejects. The client sends the expected current status so a double click cannot skip a step. Orders are sorted by pickup time. Staff see the pickup time, phone, fulfillment, notes, grams, style, and salsa, and on an unpaid order the payment deadline and a "Cancelar" button with a confirmation. A new order plays a short chime and shows a "Nuevo" badge. It is a web page, so it runs on a tablet or phone browser.
 
-The ticket is an 80mm Spanish receipt. A small Node daemon pulls one Amazon SQS queue, prints tickets for its own kitchen, and hands other kitchens' messages back. The queue has been verified against a local stand-in. A real AWS queue has not been exercised. The daemon needs an always-on computer in each kitchen and prints to a network (raw port 9100) or USB ESC/POS printer. Kitchen tablets and printers have not been bought yet.
+The ticket is an 80mm Spanish receipt with the pickup time in bold. A small Node daemon pulls one Amazon SQS queue, prints tickets for its own kitchen, and hands other kitchens' messages back. The queue has been verified against a local stand-in. A real AWS queue has not been exercised. The daemon needs an always-on computer in each kitchen and prints to a network (raw port 9100) or USB ESC/POS printer. Kitchen tablets and printers have not been bought yet.
 
 ## What is real and what is still off
 
@@ -90,24 +92,25 @@ Say this plainly if the portfolio mentions content or launch. Do not present sta
 - Card payment (Openpay) is implemented and off until merchant credentials exist. The site copy says transfer, not card.
 - Delivery is shown and cannot be selected.
 - Paid-order email needs `ORDER_EMAIL_FROM`. Paid-order WhatsApp needs an approved Spanish utility template and three Cloud API env vars. The kitchen printer needs `SQS_QUEUE_URL`. Each of those stays skipped until it is set.
-- The app runs locally on Node, PostgreSQL, and Redis. Production cutover to EC2 and `powermealstj.com` is not done. The earlier static site on Cloudflare has been taken down.
+- The app runs on one EC2 server behind CloudFront at `staging.powermealstj.com`, where it passed an end-to-end smoke test. The cutover of `powermealstj.com` to that server is not done. The earlier static site on Cloudflare has been taken down.
 
 ## Tech stack
 
 - **Next.js 16** App Router on **Node**, **React 19**, **TypeScript**. Not a static export.
 - **Tailwind CSS v4** (`@tailwindcss/postcss`), brand tokens in `@theme`
 - **Drizzle ORM** and **PostgreSQL** for the catalog, users, orders, payments, and status events
-- **Redis** for sessions, guest carts, WhatsApp order snapshots, and one-time email tokens
-- **Motion** (`motion/react`) for hero and scroll reveals, menu transitions, and the suggested-plate expand
+- **Redis** for sessions, guest carts, guest order ids, rate limits, and one-time email tokens
+- **Motion** (`motion/react`) for hero and scroll reveals and menu transitions
 - **MapLibre GL JS** with the **OpenFreeMap** `positron` style (free, no key), recolored to the brand
 - **Phosphor Icons**, bold weight. Server components import `@phosphor-icons/react/dist/ssr`
 - **Argon2id** (`@node-rs/argon2`) and a `PASSWORD_PEPPER`
-- **Cloudflare Turnstile** on registration and password-reset requests
+- **Cloudflare Turnstile** on registration, password-reset requests, and guest orders
 - **Amazon SES** for confirmation, reset, and paid-order email
 - **Amazon SQS** and a separate Node print daemon (`packages/print-daemon`) for kitchen tickets
 - **Openpay** redirect checkout and webhook, compiled in and left off
 - **Fonts:** Cabinet Grotesk (local, display), Geist (body), Geist Mono (prices)
-- Money is formatted with `Intl.NumberFormat` for `es-MX` from integer cents. Timezone is `America/Tijuana`.
+- Money is formatted with `Intl.NumberFormat` for `es-MX` from integer cents. Timezone is `America/Tijuana`, for pickup windows too, across daylight-saving changes.
+- **systemd timers** on the server for the outbox retries, expiring unpaid orders, the watchdog, and the nightly backup
 
 `next/image` is used with `images.unoptimized: true`. Security headers, including the content security policy, are set from `next.config.ts`. The policy allows OpenFreeMap tiles and the Turnstile script and frame. `worker-src 'self' blob:` lets the MapLibre worker start.
 
@@ -162,7 +165,11 @@ A plate is five choices, and a package is a header plus slots. The browser can p
 
 ### A guest can order without an account, and the order still has an owner
 
-A guest checkout does not insert a row. It stores the body on that browser's session. Registering or signing in on the same browser re-prices it and creates the order. Registration itself does not sign anyone in: Turnstile, then a confirmation email, then the link. If the mail send fails, no user is kept. The receipt link works without a session, because the payment return cannot send the Strict cookie.
+A guest's order is saved when it is sent, so the kitchen sees it and it takes its place in the pickup window. Because that row exists before anyone pays, guests pass Turnstile and a per-IP and per-phone limit first. The browser session remembers the order, and signing in there attaches it to the account. Registration itself does not sign anyone in: Turnstile, then a confirmation email, then the link. If the mail send fails, no user is kept. The receipt link works without a session, because the payment return cannot send the Strict cookie.
+
+### A pickup window holds a fixed number of plates
+
+Each kitchen cooks 30 plates per hour-long window. The options the customer sees leave out full windows, but two people can still pick the last plates at the same moment, so the order is checked again inside its own transaction under a per-kitchen advisory lock; the loser is asked to choose another time. An unpaid order holds its plates only until its payment is due, so an abandoned order frees the window by itself, and a timer takes it off the kitchen board. Windows are computed in Tijuana time and stay correct across daylight-saving changes.
 
 ### One paid transition, one ticket, one message
 
@@ -174,7 +181,7 @@ MapLibre loads a web worker relative to its own module URL. Once Next bundles th
 
 ### Accessibility is part of the motion and the forms
 
-Reduced motion is checked in the reveal component, the menu filter, the suggested-plate expand, and the map camera. The header traps body scroll while the mobile menu is open and closes on Escape and on navigation. Form errors sit on the fields. The kitchen board and the receipt poll update in place. Focus rings use the ink token, so they keep their contrast in both themes. The skip link is the first thing in the page.
+Reduced motion is checked in the reveal component, the menu filter, and the map camera. The header traps body scroll while the mobile menu is open and closes on Escape and on navigation. Form errors sit on the fields. The kitchen board and the receipt poll update in place. Focus rings use the ink token, so they keep their contrast in both themes. The skip link is the first thing in the page.
 
 ## Suggested portfolio framing
 
@@ -187,7 +194,7 @@ Reduced motion is checked in the reveal component, the menu filter, the suggeste
 **Highlight three things:**
 
 1. A plate builder that confirms one meal at a time, previews a price, and lets the server recompute the total and the kitchen at checkout. Pickup is the four kitchens on the map. Delivery cannot be submitted.
-2. A WhatsApp order that is not paid until staff say so, then prints one ticket and sends one receipt message. Guests claim that order by signing in on the same browser.
+2. A WhatsApp order with a pickup time, checked against each kitchen's 30-plate windows, that is not paid until staff say so, then prints one ticket and sends one receipt message. Unpaid orders expire on their own.
 3. A brand-recolored MapLibre map that lazy-loads, respects reduced motion, and falls back to a drawn map of the same four kitchens.
 
 ## Do not claim
@@ -198,4 +205,4 @@ Reduced motion is checked in the reveal component, the menu filter, the suggeste
 - That delivery is available
 - That the food or site photography is final
 - That the privacy notice is final
-- A production deploy on EC2 or `powermealstj.com`
+- A production launch on `powermealstj.com`. The server is live only as staging

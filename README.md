@@ -1,16 +1,16 @@
 # Power Meals
 
-Spanish (es-MX) ordering site for a weekly meal-prep kitchen in Tijuana. Customers build plates or pick POWER packages, then order for pickup at one of four kitchens. Each kitchen's staff move the order along on a dashboard, and the customer follows it on a receipt link.
+Spanish (es-MX) ordering site for a weekly meal-prep kitchen in Tijuana. Customers build plates or pick POWER packages, then order for pickup at one of four kitchens, as soon as possible or in a 1-hour window up to a week ahead. Each kitchen's staff move the order along on a dashboard, and the customer follows it on a receipt link.
 
 Orders are placed through WhatsApp and paid by bank transfer, which is how the kitchen takes payment today. Card checkout (Openpay), the WhatsApp Cloud API message and kitchen ticket printing (SQS) are built, and each stays off until its credentials are set.
 
-**Status:** runs locally; the production deploy to EC2 and `powermealstj.com` is in progress. See [`PLAN.md`](./PLAN.md).
+**Status:** live on staging (`staging.powermealstj.com`, EC2 behind CloudFront); the cutover of `powermealstj.com` is next. See [`PLAN.md`](./PLAN.md).
 
 ## Stack
 
 - Next.js 16 (App Router, Node server), React 19, TypeScript, Tailwind CSS v4
 - PostgreSQL with Drizzle ORM; Redis for sessions, guest carts and rate limits
-- Argon2id passwords with a server-side pepper; Cloudflare Turnstile on registration and password reset
+- Argon2id passwords with a server-side pepper; Cloudflare Turnstile on registration, password reset and guest orders
 - Amazon SES (email), Amazon SQS and a small print daemon (kitchen tickets), Openpay (cards, off)
 - MapLibre GL with the OpenFreeMap Positron style, recolored to the brand
 - Vitest and Playwright; Sentry, Healthchecks.io and CloudWatch in production
@@ -64,7 +64,7 @@ npm run db:migrate
 npm run db:seed
 ```
 
-Integration and end-to-end tests use a separate `powermeals_test` database and Redis database 15, and refuse to run against anything else because they wipe them. Create it once with `sudo -u postgres createdb -O powermeals powermeals_test`. Operations scripts (`orders:notify`, `kitchen:dispatch`, `ops:watchdog`, `db:backup`, `email:test`) are listed in [`CLAUDE.md`](./CLAUDE.md#commands).
+Integration and end-to-end tests use a separate `powermeals_test` database and Redis database 15, and refuse to run against anything else because they wipe them. Create it once with `sudo -u postgres createdb -O powermeals powermeals_test`. Operations scripts (`orders:notify`, `orders:expire`, `kitchen:dispatch`, `ops:watchdog`, `db:backup`, `email:test`) are listed in [`CLAUDE.md`](./CLAUDE.md#commands).
 
 ## Layout
 

@@ -25,6 +25,7 @@ STAFF_PASSWORD=... npm run user:create-staff -- --email <email> --name <name> --
 
 npm run kitchen:dispatch    # retry the kitchen_dispatches outbox (SQS)
 npm run orders:notify       # retry the order_notifications outbox (email / WhatsApp)
+npm run orders:expire       # cancel unpaid WhatsApp orders past orders.payment_due_at
 npm run email:test -- <to>  # SES status (sandbox, identity, DKIM) and one sample paid-order email
 npm run ops:watchdog        # report failed/stuck outbox rows and stale paid orders (alert.* logs + heartbeat)
 npm run smoke:cleanup -- smoke.powermealstj.com [--yes]   # delete smoke-suite customers and orders
