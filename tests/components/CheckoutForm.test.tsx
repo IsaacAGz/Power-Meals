@@ -124,6 +124,23 @@ describe("CheckoutForm", () => {
     expect(screen.getByRole("link", { name: "Ver el estado de tu pedido" }).getAttribute("href")).toBe("/pedido/success?order_ref=abc");
   });
 
+  it("says when the times did not load and tries again on request", async () => {
+    let failing = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(failing ? new Response(null, { status: 500 }) : Response.json(otayOptions(2)))),
+    );
+    const user = renderForm();
+    await user.selectOptions(screen.getByLabelText("Punto de recolección"), "otay");
+    expect(await screen.findByText("No pudimos cargar los horarios.")).toBeTruthy();
+    expect(screen.queryByText(/Revisa tu conexión/)).toBeNull();
+
+    failing = false;
+    await user.click(screen.getByRole("button", { name: "Intentar de nuevo" }));
+    expect(await screen.findByRole("radio", { name: "Lo antes posible" })).toBeTruthy();
+    expect(screen.queryByText("No pudimos cargar los horarios.")).toBeNull();
+  });
+
   it("keeps a guest from sending before Turnstile hands over a token, and asks for a new one after each send", async () => {
     vi.stubGlobal("open", vi.fn().mockReturnValue({ opener: {}, location: { href: "" }, close: vi.fn() }));
     const fetchMock = stubFetch(SAVED);
