@@ -48,9 +48,9 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 - The receipt link reaches the customer only when the payment is confirmed: the paid-order email, or the WhatsApp template when the order has no email. A phone-only guest also sees it on the checkout right after sending. The customer's own WhatsApp message carries the order number, not the link.
 - A cancellation (by staff or by the expiry timer) sends nothing. Kitchen staff tell the customer on WhatsApp if asked.
 
-### Phase 4 — pickup hour in the paid-order message
+### Phase 4 — pickup hour in the paid-order message (code ready 2026-12-19; template switch waits on Meta)
 - New template `pedido_pagado_recoger` (es_MX, Utility): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}".
-- The WhatsApp notification sends four variables once `WHATSAPP_TEMPLATE_NAME` is the new name; the paid-order email gets the same line.
+- The WhatsApp notification sends four variables once `WHATSAPP_TEMPLATE_NAME` is the new name, and three for any other name; the paid-order email gets the same line (`Recoger: …`) whatever the template.
 
 ### Phase 5 — cleanup (snapshot claim removed 2026-12-19)
 - Removed the snapshot-claim path: sign-in, email verification and password reset now only attach the session's saved guest orders. A snapshot an old release left in Redis is no longer read and expires with its session.
