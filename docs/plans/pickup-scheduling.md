@@ -52,6 +52,6 @@ Customers choose when they pick up: as soon as possible, or a 1-hour window up t
 - New template `pedido_pagado_recoger` (es_MX, Utility): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}".
 - The WhatsApp notification sends four variables once `WHATSAPP_TEMPLATE_NAME` is the new name; the paid-order email gets the same line.
 
-### Phase 5 — cleanup
-- Remove the snapshot-claim path (after a phase 2 release has been live for more than 24 h).
-- Docs pass and a full staging smoke run.
+### Phase 5 — cleanup (snapshot claim removed 2026-12-19)
+- Removed the snapshot-claim path: sign-in, email verification and password reset now only attach the session's saved guest orders. A snapshot an old release left in Redis is no longer read and expires with its session.
+- Docs pass done; a full staging smoke run is still to do (owner).

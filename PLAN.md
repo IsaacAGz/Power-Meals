@@ -57,7 +57,7 @@ Still to do:
 
 - [ ] Rerun `npm run smoke` against staging. The guest order is now a hand-off: the suite prints what to fill in and waits for the order on the kitchen board
 - [ ] Phase 4: when Meta approves `pedido_pagado_recoger` (submitted 2026-11-30, in review), add the pickup time to the paid-order WhatsApp message and email, then switch `WHATSAPP_TEMPLATE_NAME`. See [WhatsApp template](#whatsapp-template)
-- [ ] Phase 5: remove the old guest snapshot claim (`whatsapp:order:{sessionId}`) one release after phase 2
+- [x] Phase 5: the old guest snapshot claim is removed (2026-12-19). Snapshots an old release left in Redis are no longer read and expire with their session. Its full staging smoke run is the open item above
 
 ### Open items (none of them block the cutover)
 
