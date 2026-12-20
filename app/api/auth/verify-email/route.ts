@@ -1,7 +1,7 @@
 import { authError, forbiddenOrigin } from "@/lib/auth/responses";
 import { consumeEmailVerification, markEmailVerified } from "@/lib/auth/verify-email";
 import { migrateGuestCartToUser } from "@/lib/cart";
-import { claimGuestOrders } from "@/lib/orders/guest";
+import { attachGuestOrders } from "@/lib/orders/guest";
 import { isSameOrigin, readJsonBody } from "@/lib/request";
 import { getSession, rotateSession } from "@/lib/session";
 
@@ -18,6 +18,6 @@ export async function POST(request: Request) {
   const guestSessionId = (await getSession())?.id;
   const session = await rotateSession({ userId });
   await migrateGuestCartToUser(session.id, userId);
-  if (guestSessionId) await claimGuestOrders(guestSessionId, userId);
+  if (guestSessionId) await attachGuestOrders(guestSessionId, userId);
   return Response.json({ ok: true, redirectTo: "/cuenta" });
 }

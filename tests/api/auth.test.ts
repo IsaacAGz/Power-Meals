@@ -12,7 +12,6 @@ import { readCheckoutInput } from "@/lib/orders/checkout-input";
 import { createWhatsAppOrder } from "@/lib/orders/create";
 import { resolveFulfillment } from "@/lib/orders/fulfillment";
 import { rememberGuestOrder } from "@/lib/orders/guest";
-import { rememberWhatsAppOrder } from "@/lib/orders/whatsapp";
 import { getRedis } from "@/lib/redis";
 import { getSession } from "@/lib/session";
 import { meal } from "../fixtures/catalog";
@@ -147,14 +146,10 @@ describe("POST /api/auth/login", () => {
     expect(await json(wrong)).toEqual(await json(unknown));
   });
 
-  it("signs in on a new session id, moves the guest cart, and claims the guest WhatsApp order", async () => {
+  it("signs in on a new session id and moves the guest cart to the account", async () => {
     const user = await createUser({ email: "cliente@example.com" });
     const visitor = await guest();
     await addToCart(visitor, meal(), 2);
-    await rememberWhatsAppOrder(visitor.sessionId, {
-      input: readCheckoutInput(pickupBody()),
-      items: [{ item: meal({ protein: "asada" }), quantity: 1 }],
-    });
 
     const response = await login(post("/api/auth/login", { email: "Cliente@Example.com", password: PASSWORD, next: "/historial" }));
     expect(await json(response)).toEqual({ ok: true, redirectTo: "/historial" });
@@ -162,10 +157,9 @@ describe("POST /api/auth/login", () => {
     expect(await sessionUserId()).toBe(user.id);
     expect(await getRedis().exists(`session:${visitor.sessionId}`)).toBe(0);
 
-    const orders = await getDb().select().from(schema.orders).where(eq(schema.orders.userId, user.id));
-    expect(orders).toHaveLength(1);
-    // The claimed order clears the cart it was placed from.
-    expect(await getPricedCart({ sessionId: sessionCookie()!, userId: user.id })).toEqual([]);
+    expect(await getDb().select().from(schema.orders)).toEqual([]);
+    const cart = await getPricedCart({ sessionId: sessionCookie()!, userId: user.id });
+    expect(cart.map((line) => line.quantity)).toEqual([2]);
   });
 
   it("attaches the orders this browser placed as a guest, filling an empty email with the account's", async () => {

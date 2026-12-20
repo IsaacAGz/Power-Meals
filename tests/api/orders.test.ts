@@ -9,7 +9,7 @@ import { POST as whatsAppOrder } from "@/app/api/orders/whatsapp/route";
 import { GET as pickupWindows } from "@/app/api/pickup-windows/route";
 import type { CartView } from "@/lib/cart/view";
 import { getPricedCart } from "@/lib/cart";
-import { guestOrdersKey, whatsAppOrderKey } from "@/lib/cart/keys";
+import { guestOrdersKey } from "@/lib/cart/keys";
 import { getDb, schema } from "@/lib/db";
 import type { KitchenBoard } from "@/lib/kitchen/types";
 import { kitchenHours } from "@/lib/kitchens";
@@ -73,7 +73,6 @@ describe("POST /api/orders/whatsapp", () => {
     expect(saved.receiptPath).toBe(`/pedido/success?order_ref=${order.publicOrderRef}`);
     expect(await getPricedCart(visitor)).toEqual([]);
     expect(await getRedis().smembers(guestOrdersKey(visitor.sessionId))).toEqual([order.id]);
-    expect(await getRedis().exists(whatsAppOrderKey(visitor.sessionId))).toBe(0);
   });
 
   it("stores nothing for a guest without a passing Turnstile token", async () => {
