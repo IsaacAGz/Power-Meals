@@ -69,7 +69,7 @@ async function main() {
   await report(new SESv2Client({ region: process.env.AWS_REGION }), from);
 
   const origin = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
-  const message = paidReceiptMessage(0, `${origin}${receiptPath("prueba")}`);
+  const message = paidReceiptMessage(0, "Lo antes posible", `${origin}${receiptPath("prueba")}`);
   try {
     await sendOrderEmail({ to, subject: `[Prueba] ${message.subject}`, text: message.text });
   } catch (error) {

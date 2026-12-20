@@ -38,12 +38,14 @@ describe("sendWhatsAppTemplate", () => {
     expect(isWhatsAppConfigured()).toBe(true);
   });
 
-  it("sends the es_MX template with name, order number, and receipt link in order", async () => {
+  const message = { to: "526641234567", firstName: "Mariana", orderNumber: "42", pickup: "Lo antes posible", receiptUrl: "https://x/r" };
+
+  it("sends the es_MX template with name, order number, and receipt link in order, without the pickup time", async () => {
     configure();
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await sendWhatsAppTemplate({ to: "526641234567", firstName: "Mariana", orderNumber: "42", receiptUrl: "https://x/r" });
+    await sendWhatsAppTemplate(message);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://graph.facebook.com/v21.0/123/messages");
@@ -53,6 +55,29 @@ describe("sendWhatsAppTemplate", () => {
     expect(body.template.components[0].parameters.map((p: { text: string }) => p.text)).toEqual(["Mariana", "42", "https://x/r"]);
   });
 
+  it("adds the pickup time as the third of four variables for pedido_pagado_recoger", async () => {
+    configure();
+    vi.stubEnv("WHATSAPP_TEMPLATE_NAME", "pedido_pagado_recoger");
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendWhatsAppTemplate({ ...message, pickup: "martes 1 de diciembre, 12:00 – 13:00" });
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.template).toMatchObject({ name: "pedido_pagado_recoger", language: { code: "es_MX" } });
+    expect(body.template.components).toEqual([
+      {
+        type: "body",
+        parameters: [
+          { type: "text", text: "Mariana" },
+          { type: "text", text: "42" },
+          { type: "text", text: "martes 1 de diciembre, 12:00 – 13:00" },
+          { type: "text", text: "https://x/r" },
+        ],
+      },
+    ]);
+  });
+
   it("throws Meta's error message", async () => {
     configure();
     vi.stubGlobal(
@@ -60,7 +85,7 @@ describe("sendWhatsAppTemplate", () => {
       vi.fn().mockResolvedValue(Response.json({ error: { message: "Recipient not in allowed list" } }, { status: 400 })),
     );
     await expect(
-      sendWhatsAppTemplate({ to: "1", firstName: "a", orderNumber: "1", receiptUrl: "u" }),
+      sendWhatsAppTemplate({ ...message, to: "1" }),
     ).rejects.toThrow("Recipient not in allowed list");
   });
 });

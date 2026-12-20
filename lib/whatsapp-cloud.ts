@@ -3,6 +3,9 @@ import "server-only";
 const GRAPH_VERSION = "v21.0";
 const SEND_TIMEOUT_MS = 10_000;
 
+/** The template that also carries the pickup time (phase 4 of docs/plans/pickup-scheduling.md). */
+export const PICKUP_TEMPLATE_NAME = "pedido_pagado_recoger";
+
 /** Token, the sending phone-number id, and the approved template name. Unset means the row stays skipped. */
 export function isWhatsAppConfigured(): boolean {
   return Boolean(
@@ -26,19 +29,25 @@ export function whatsAppRecipient(phone: string): string {
 }
 
 /**
- * One approved utility template. Body variables, in order: first name, order number, receipt link.
- * Language is es_MX. This does not open a wa.me chat.
+ * One approved utility template, language es_MX. Body variables, in order: first name, order number, receipt link;
+ * `pedido_pagado_recoger` adds the pickup time before the link. This does not open a wa.me chat.
  */
 export async function sendWhatsAppTemplate(input: {
   to: string;
   firstName: string;
   orderNumber: string;
+  /** "martes 1 de diciembre, 12:00 – 13:00" or "Lo antes posible"; sent only with the pickup template. */
+  pickup: string;
   receiptUrl: string;
 }): Promise<void> {
   const token = process.env.WHATSAPP_TOKEN?.trim();
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
   const template = process.env.WHATSAPP_TEMPLATE_NAME?.trim();
   if (!token || !phoneNumberId || !template) throw new Error("WhatsApp is not configured");
+  const values =
+    template === PICKUP_TEMPLATE_NAME
+      ? [input.firstName, input.orderNumber, input.pickup, input.receiptUrl]
+      : [input.firstName, input.orderNumber, input.receiptUrl];
 
   const response = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
     method: "POST",
@@ -53,11 +62,7 @@ export async function sendWhatsAppTemplate(input: {
         components: [
           {
             type: "body",
-            parameters: [
-              { type: "text", text: input.firstName },
-              { type: "text", text: input.orderNumber },
-              { type: "text", text: input.receiptUrl },
-            ],
+            parameters: values.map((text) => ({ type: "text", text })),
           },
         ],
       },

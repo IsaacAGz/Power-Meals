@@ -120,6 +120,20 @@ describe("paid-order notification", () => {
     expect(sentEmails).toHaveLength(1);
     expect(sentEmails[0]).toMatchObject({ to: "mariana@example.com", subject: `Pedido #${order.orderNumber} pagado` });
     expect(sentEmails[0].text).toContain(`/pedido/success?order_ref=${order.publicOrderRef}`);
+    expect(sentEmails[0].text).toContain("Recoger: Lo antes posible\n");
+  });
+
+  it("puts the pickup window in the email", async () => {
+    const window = { start: new Date("2026-12-01T20:00:00Z"), end: new Date("2026-12-01T21:00:00Z") };
+    const order = await placeWhatsAppOrder({ pickupWindow: window });
+    const staff = await staffAt("otay");
+    await advanceKitchenOrderStatus(order.kitchenFacilityId, staff.id, order.id, "ordered_whatsapp");
+
+    expect(await sendOrderNotification(order.id)).toBe("sent");
+    expect(sentEmails[0].text).toBe(
+      `Tu pedido #${order.orderNumber} está pagado.\n\nRecoger: martes 1 de diciembre, 12:00 – 13:00\n\n` +
+        `Sigue el estado de tu pedido aquí:\nhttp://localhost:3000/pedido/success?order_ref=${order.publicOrderRef}\n\nPower Meals\n`,
+    );
   });
 
   it("uses WhatsApp when the order has no email, and skips it while WhatsApp is off", async () => {
@@ -154,6 +168,32 @@ describe("paid-order notification", () => {
     expect(body.template.components[0].parameters.map((p: { text: string }) => p.text)).toEqual([
       "Mariana",
       String(order.orderNumber),
+      `http://localhost:3000/pedido/success?order_ref=${order.publicOrderRef}`,
+    ]);
+  });
+
+  it.each([
+    ["a window order", { start: new Date("2026-12-01T20:00:00Z"), end: new Date("2026-12-01T21:00:00Z") }, "martes 1 de diciembre, 12:00 – 13:00"],
+    ["an ASAP order", undefined, "Lo antes posible"],
+  ])("sends the pickup time with pedido_pagado_recoger for %s", async (_label, pickupWindow, pickup) => {
+    vi.stubEnv("WHATSAPP_TOKEN", "token");
+    vi.stubEnv("WHATSAPP_PHONE_NUMBER_ID", "123");
+    vi.stubEnv("WHATSAPP_TEMPLATE_NAME", "pedido_pagado_recoger");
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ messages: [{ id: "wamid" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const order = await placeWhatsAppOrder({ email: "", pickupWindow });
+    const staff = await staffAt("otay");
+    await advanceKitchenOrderStatus(order.kitchenFacilityId, staff.id, order.id, "ordered_whatsapp");
+
+    expect(await sendOrderNotification(order.id)).toBe("sent");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.template.name).toBe("pedido_pagado_recoger");
+    expect(body.template.components[0].parameters.map((p: { text: string }) => p.text)).toEqual([
+      "Mariana",
+      String(order.orderNumber),
+      pickup,
       `http://localhost:3000/pedido/success?order_ref=${order.publicOrderRef}`,
     ]);
   });
