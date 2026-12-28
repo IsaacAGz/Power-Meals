@@ -3,6 +3,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { getDb, schema, type Database } from "@/lib/db";
 import { log } from "@/lib/log";
 import { isOrderEmailConfigured, sendOrderEmail } from "@/lib/email";
+import { formatPickup } from "@/lib/orders/pickup-window";
 import { receiptPath } from "@/lib/orders/ref";
 import { isWhatsAppConfigured, sendWhatsAppTemplate, whatsAppRecipient } from "@/lib/whatsapp-cloud";
 
@@ -18,10 +19,11 @@ function receiptUrl(ref: string): string {
   return `${origin}${receiptPath(ref)}`;
 }
 
-export function paidReceiptMessage(orderNumber: number, url: string): { subject: string; text: string } {
+/** pickup: the label from formatPickup, the same text the WhatsApp pickup template sends. */
+export function paidReceiptMessage(orderNumber: number, pickup: string, url: string): { subject: string; text: string } {
   return {
     subject: `Pedido #${orderNumber} pagado`,
-    text: `Tu pedido #${orderNumber} está pagado.\n\nSigue el estado de tu pedido aquí:\n${url}\n\nPower Meals\n`,
+    text: `Tu pedido #${orderNumber} está pagado.\n\nRecoger: ${pickup}\n\nSigue el estado de tu pedido aquí:\n${url}\n\nPower Meals\n`,
   };
 }
 
@@ -72,6 +74,8 @@ export async function sendOrderNotification(orderId: string): Promise<NotifyResu
         orderNumber: schema.orders.orderNumber,
         publicOrderRef: schema.orders.publicOrderRef,
         customerName: schema.orders.customerName,
+        pickupWindowStart: schema.orders.pickupWindowStart,
+        pickupWindowEnd: schema.orders.pickupWindowEnd,
       })
       .from(schema.orderNotifications)
       .innerJoin(schema.orders, eq(schema.orders.id, schema.orderNotifications.orderId))
@@ -81,6 +85,7 @@ export async function sendOrderNotification(orderId: string): Promise<NotifyResu
 
     const attempts = row.attempts + 1;
     const url = receiptUrl(row.publicOrderRef);
+    const pickup = formatPickup({ start: row.pickupWindowStart, end: row.pickupWindowEnd });
     try {
       if (row.channel === "whatsapp") {
         const firstName = row.customerName.trim().split(/\s+/)[0] || row.customerName;
@@ -88,10 +93,11 @@ export async function sendOrderNotification(orderId: string): Promise<NotifyResu
           to: whatsAppRecipient(row.destination),
           firstName,
           orderNumber: String(row.orderNumber),
+          pickup,
           receiptUrl: url,
         });
       } else {
-        const message = paidReceiptMessage(row.orderNumber, url);
+        const message = paidReceiptMessage(row.orderNumber, pickup, url);
         await sendOrderEmail({ to: row.destination, subject: message.subject, text: message.text });
       }
       await tx

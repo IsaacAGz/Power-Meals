@@ -57,7 +57,7 @@ npx playwright test e2e/ordering.spec.ts --project desktop
 ## Layout
 
 - `app/` — App Router pages (Spanish route names) and `app/api/` route handlers. Handlers stay thin and call into `lib/`.
-- `lib/` — server logic by domain: `orders/` (creation, WhatsApp claim, payment, notify outbox, public receipt), `kitchen/` (status transitions, dispatch outbox), `auth/` (DAL, password, Turnstile, verify/reset tokens), `session/`, `cart/`, `catalog/` (pricing shared with the browser as preview only), `db/` (Drizzle schema + seed), `email/` (SES), `sqs/`, `openpay/`. `lib/env.ts` reads configuration; `lib/ui.ts` holds brand tokens; `lib/format.ts` formats integer-cent money.
+- `lib/` — server logic by domain: `orders/` (creation, guest orders, payment, notify outbox, public receipt), `kitchen/` (status transitions, dispatch outbox), `auth/` (DAL, password, Turnstile, verify/reset tokens), `session/`, `cart/`, `catalog/` (pricing shared with the browser as preview only), `db/` (Drizzle schema + seed), `email/` (SES), `sqs/`, `openpay/`. `lib/env.ts` reads configuration; `lib/ui.ts` holds brand tokens; `lib/format.ts` formats integer-cent money.
 - `drizzle/` — SQL migrations generated from `lib/db/schema.ts` by `npm run db:generate`.
 - `packages/print-daemon/` — separate Node package (own `package.json`) that consumes the SQS queue and prints 80mm tickets for one kitchen.
 - `scripts/` — CLI entry points behind the npm scripts above.

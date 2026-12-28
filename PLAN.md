@@ -56,8 +56,8 @@ Decisions:
 Still to do:
 
 - [ ] Rerun `npm run smoke` against staging. The guest order is now a hand-off: the suite prints what to fill in and waits for the order on the kitchen board
-- [ ] Phase 4: when Meta approves `pedido_pagado_recoger` (submitted 2026-11-30, in review), add the pickup time to the paid-order WhatsApp message and email, then switch `WHATSAPP_TEMPLATE_NAME`. See [WhatsApp template](#whatsapp-template)
-- [ ] Phase 5: remove the old guest snapshot claim (`whatsapp:order:{sessionId}`) one release after phase 2
+- [ ] Phase 4: the code is ready (2026-12-19): the paid-order email has the pickup time, and the WhatsApp message sends it once `WHATSAPP_TEMPLATE_NAME` is `pedido_pagado_recoger`. Still to do: when Meta approves that template (submitted 2026-11-30, in review), deploy this release and then switch `WHATSAPP_TEMPLATE_NAME`. See [WhatsApp template](#whatsapp-template)
+- [x] Phase 5: the old guest snapshot claim is removed (2026-12-19). Snapshots an old release left in Redis are no longer read and expire with their session. Its full staging smoke run is the open item above
 
 ### Open items (none of them block the cutover)
 
@@ -190,8 +190,8 @@ The Cloud API sender is in [`lib/whatsapp-cloud.ts`](./lib/whatsapp-cloud.ts). I
 
 Two Spanish (`es_MX`) utility templates exist in Meta:
 
-- `pedido_pagado` (Active). Body variables, in order: first name, order number, receipt link. This is what the code sends today.
-- `pedido_pagado_recoger` (submitted 2026-11-30, in review): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}". Variables: first name, order number, pickup time, receipt link. Phase 4 of the scheduling plan sends it; switch `WHATSAPP_TEMPLATE_NAME` only with that release.
+- `pedido_pagado` (Active). Body variables, in order: first name, order number, receipt link. The code sends these three for any template name except the one below.
+- `pedido_pagado_recoger` (submitted 2026-11-30, in review): "Hola {{1}}, tu pedido #{{2}} está pagado. Recoger: {{3}}. Sigue tu pedido aquí: {{4}}". Variables: first name, order number, pickup time, receipt link. When `WHATSAPP_TEMPLATE_NAME` is this name the code sends all four. The pickup time is the receipt's label, for example "martes 1 de diciembre, 12:00 – 13:00" or "Lo antes posible". Switch the name only after Meta approves it and the phase 4 release is deployed.
 
 A 10-digit Mexican number is sent as `52` plus those digits. Orders that have an email still get email only. This paid-order message is the only one the app sends a customer; cancellations send nothing. Do not use the `wa.me` link to message the customer.
 

@@ -5,7 +5,6 @@ import { getDb, schema } from "@/lib/db";
 import { log } from "@/lib/log";
 import { getRedis } from "@/lib/redis";
 import { sessionTtlSeconds } from "@/lib/session";
-import { claimWhatsAppOrder } from "./whatsapp";
 
 /** Remembers an order this browser session placed as a guest, for as long as the session lives. */
 export async function rememberGuestOrder(sessionId: string, orderId: string) {
@@ -37,13 +36,4 @@ export async function attachGuestOrders(sessionId: string, userId: string): Prom
   await redis.del(key);
   if (attached.length > 0) log.info("whatsapp.guest_orders_attached", { userId, orders: attached.length });
   return attached.length;
-}
-
-/**
- * Everything a sign-in on this browser picks up from its guest session: orders it placed, and a snapshot left by a
- * release before guest orders were saved on send (removed in phase 5 of docs/plans/pickup-scheduling.md).
- */
-export async function claimGuestOrders(sessionId: string, userId: string) {
-  await attachGuestOrders(sessionId, userId);
-  await claimWhatsAppOrder(sessionId, userId);
 }
